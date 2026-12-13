@@ -1,4 +1,4 @@
--- Vice Services v1.0 | VISE Luau
+-- Vice Services v1.0.1 | VISE Luau
 -- Install: copy the repository scripts/ tree into <runner>/scripts/.
 -- Requires the upstream phone_app, npc_director and world_nav modules.
 local Display = require("vcser_display")
@@ -183,11 +183,11 @@ local function rebuild()
         local interior=owner and Location.of(owner)
         local outside=interior==0
         local pluginReady=nativeBridge:ready()
-        local available=pluginReady and interior~=nil and (outside or service.id=="bodyguard")
+        local available=pluginReady and interior~=nil and (outside or service.id=="bodyguard" or service.id=="backup")
         local diagnostic=service.id=="bodyguard" and CONFIG.bodyguard_diagnostic
         local quote,why=Order.quote(service,term_index,gear_index,transport_index)
         if not available then
-            table.insert(rows,{kind="info",label=not pluginReady and "ASI unavailable - install plugin" or interior and (service.oneShot and "Wait outside near a road" or service.id=="chauffeur" and "Park outside first" or "Backup needs an outdoor zone") or "Location unavailable"})
+            table.insert(rows,{kind="info",label=not pluginReady and "ASI unavailable - install plugin" or interior and (service.oneShot and "Wait outside near a road" or service.id=="chauffeur" and "Park outside first" or "Location unavailable") or "Location unavailable"})
         elseif diagnostic then
             table.insert(rows,{kind="info",label="Free pedestrian test"})
         else
@@ -203,10 +203,13 @@ local function rebuild()
                 if quote and quote.gear then
                     table.insert(rows,{kind="info",label=quote.gear.label=="Standard" and "Basic protection" or "Enhanced protection"})
                 end
-                if not outside then table.insert(rows,{kind="info",label="Indoor arrival: on foot"}) end
+                if not outside then table.insert(rows,{kind="info",label="Arrival: walking from street"}) end
             elseif service.transports then
                 table.insert(rows,{kind="choice",label=service.options_label or "Options",choices=service.transports,
                     value=transport_index,on_change=function(v) transport_index=v; dirty=true end})
+                if service.id=="backup" and not outside then
+                    table.insert(rows,{kind="info",label="Indoor patrol / same floor"})
+                end
             end
             if service.oneShot then
                 table.insert(rows,{kind="info",label="Wait on foot near a road"})

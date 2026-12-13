@@ -321,6 +321,7 @@ local function state(ctx,name,status)
     ctx.ai_status = status
 end
 local Road = require("vcser_road")
+local Arrival = require("vcser_arrival")
 local road, choose_spawn = Road.nearest, Road.spawn
 local function on_foot(ctx,reason)
     ctx.vehicle_before=nil
@@ -331,32 +332,12 @@ local function on_foot(ctx,reason)
     if not p then ctx.failure="Player position unavailable"; return end
     local id=Location.of(ctx.owner)
     if not id then ctx.failure="Location unavailable"; return end
-    local indoors=id~=0
-    local q=nil
-    local start=math.random(0,5)
-    for i=0,(indoors and 11 or 5) do
-        local a=((start+i)%6)*math.pi/3
-        local radius=indoors and (i<6 and 7 or 4) or 18
-        local x,y=p.x+radius*math.cos(a),p.y+radius*math.sin(a)
-        local nx,ny,nz=read("PATH::_FIND_CLOSEST_NAVMESH_POINT","v3,f32,i32->v3",
-            x,y,p.z,indoors and 2.0 or 8.0,0)
-        if finite(nx) and finite(ny) and finite(nz) and (nx~=0 or ny~=0 or nz~=0) then
-            local v={x=nx,y=ny,z=nz}
-            local d=distance(p,v)
-            if d>=(indoors and 3 or 8) and d<(indoors and 10 or 30)
-                and math.abs(nz-p.z)<(indoors and 1.5 or 4) and Location.at(v)==id then
-                local out=buffer.create(16)
-                if read("PED::GET_CLOSEST_PED","v3,f32,b,b,buf,b,b,b,b->b",
-                    nx,ny,nz,2.0,true,true,out,false,false,false,false)==false then
-                    q=v; break
-                end
-            end
-        end
-    end
-    if not q then ctx.failure="No safe pedestrian arrival point"; return end
+    local q=Arrival.foot(p,id,nil,nil)
+    if not q then ctx.failure="No safe outdoor approach"; return end
+    ctx.arrival_origin=q
     ctx.actual_transport="On foot"
     ctx.vehicle_name=nil
-    state(ctx,"spawn_ped",reason or "Approaching on foot")
+    state(ctx,"spawn_ped",id~=0 and "Approaching from street" or (reason or "Approaching on foot"))
     trace("queueing NPC model "..tostring(ctx.model))
     ctx.cast:spawn_async({model=ctx.model,x=q.x,y=q.y,z=q.z,heading=0,
         snap_ground=false,behavior="none",block_non_temp_events=true,
@@ -368,7 +349,7 @@ end
 local function needs_walk(ctx,p)
     local id=Location.of(ctx.owner)
     if not id or not p then return "Location unavailable" end
-    if id~=0 then return "Indoors: walking" end
+    if id~=0 then return "Walking from street" end
     local node=road(p)
     if not node or math.abs(node.z-p.z)>4 or distance(node,p)>22 or Location.at(node)~=0 then
         return "No nearby road: walking"
@@ -552,11 +533,11 @@ local function sync_group(ctx,canJoin)
     return matched
 end
 
-local function maintain_alliance(ctx,dt)
+local function maintain_alliance(ctx,dt,canJoin)
     ctx.group_timer=(ctx.group_timer or 0)-dt
     if ctx.group_timer>0 then return end
     ctx.group_timer=2
-    ctx.allied=sync_group(ctx,true)
+    ctx.allied=sync_group(ctx,canJoin~=false)
     ctx.allianceFailures=ctx.allied and 0 or (ctx.allianceFailures or 0)+1
 end
 
@@ -582,7 +563,7 @@ function AI.dispatch(ctx,dt)
             -- Continue polling below, but never start a fresh service.
         else return false,"Order cancelled" end
     end
-    if ctx.elapsed>120 then return false,"Arrival timed out" end
+    if ctx.elapsed>180 then return false,"Arrival timed out" end
     local p=pos(ctx.owner)
     if not p then return false,"Player position unavailable" end
 
@@ -596,7 +577,7 @@ function AI.dispatch(ctx,dt)
             trace("taking vehicle snapshot before creation")
             local before,reason=VehicleSpawn.snapshot(ctx.owner)
             if not before then on_foot(ctx,(reason or "Snapshot failed").."; walking"); return false end
-            local s=choose_spawn(before,ctx.loading)
+            local s=choose_spawn(before,ctx.loading,true)
             if not s then on_foot(ctx,"No suitable road; walking"); return false end
             ctx.spawn=s
             trace("submitting new vehicle model "..ctx.loading)
@@ -712,7 +693,7 @@ function AI.dispatch(ctx,dt)
     elseif ctx.ai=="walk" then
         if not alive(ctx.ped) then return false,"Bodyguard lost before arrival" end
         local d=distance(pos(ctx.ped),p)
-        if not ctx.diagnostic then maintain_alliance(ctx,dt) end
+        if not ctx.diagnostic then maintain_alliance(ctx,dt,false) end
         if ctx.hostileRelation or (ctx.allianceFailures or 0)>=2 then return false,"Bodyguard alliance lost" end
         if ctx.diagnostic then
             -- Exercise only the basic follow task; never activate or bill a diagnostic.
@@ -722,7 +703,7 @@ function AI.dispatch(ctx,dt)
                 trace("diagnostic follow accepted; distance="..tostring(math.floor(d)))
             end
             if d<=5 then trace("diagnostic reached customer"); return false,"Diagnostic completed" end
-            if ctx.phase_time>50 then return false,"Diagnostic arrival timed out" end
+            if ctx.phase_time>105 then return false,"Diagnostic arrival timed out" end
             return false
         end
         local v=vehicle_of(ctx.owner)
@@ -731,6 +712,7 @@ function AI.dispatch(ctx,dt)
             local ready,reason=equipment_ready(ctx)
             if not ready then return false,reason end
             if not ctx.allied then return false,"Bodyguard alliance unavailable" end
+            ctx.group_timer=0
             Protection.poll(ctx,0)
             state(ctx,"passenger","Riding with you")
             trace("arrival ready in customer vehicle; next step bank payment")
@@ -745,6 +727,7 @@ function AI.dispatch(ctx,dt)
             local ready,reason=equipment_ready(ctx)
             if not ready then return false,reason end
             if not ctx.allied then return false,"Bodyguard alliance unavailable" end
+            ctx.group_timer=0
             Protection.poll(ctx,0)
             state(ctx,"follow","Protection active")
             trace("arrival ready; next step bank payment")
@@ -764,7 +747,7 @@ function AI.dispatch(ctx,dt)
         elseif ctx.command_time>=3 or not ctx.last_goal then
             ctx.command_time=0; ctx.last_goal=p; follow(ctx.ped,ctx.owner,true)
         end
-        if ctx.phase_time>50 then return false,"Could not reach you" end
+        if ctx.phase_time>105 then return false,"Could not reach you" end
     end
     return false
 end

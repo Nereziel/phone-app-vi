@@ -127,7 +127,7 @@ function Manager:advance_replacement(ctx,dt)
     local ok,ready,why=pcall(step,ctx,dt)
     if not ok then self:log(ready);self:replacement_failed(ctx,"Replacement error");return end
     if why then self:replacement_failed(ctx,why);return end
-    if ctx.replacement_age>(ctx.service.id=="backup" and 85 or 120) then
+    if ctx.replacement_age>(ctx.service.id=="backup" and 135 or 180) then
         self:replacement_failed(ctx,"Replacement timed out");return
     end
     if not ready then return end

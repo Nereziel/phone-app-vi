@@ -6,6 +6,7 @@ local Protection = require("vcser_protection")
 local Actor = require("vcser_actor")
 local Policy = require("vcser_ai_policy")
 local Runtime = require("vcser_ai_runtime")
+local Arrival = require("vcser_arrival")
 local Backup = {}
 Backup.radii = {"40 m", "60 m", "90 m"}
 local ZERO = string.rep("\0",16)
@@ -57,20 +58,24 @@ local function nav_point(center,angle,radius,probe)
     if math.abs(nz-center.z)>6 or distance(p,{x=x,y=y,z=center.z})>(probe or 7) then return nil end
     return p
 end
-local function make_posts(center,radius,count)
+local function make_posts(center,radius,count,interior)
     -- Separate fixed posts and short patrol loops; no player-follow task.
     local posts={}
+    local indoors=interior~=0
+    local zone={center=center,radius=radius,zone_interior=interior}
+    local rings=indoors and {6,3.5,10,14,20} or {radius*0.48,radius*0.30,radius*0.65}
     local start=math.random()*math.pi*2
     for i=1,count do
         local a=start+(i-1)*math.pi*2/count
         local found=nil
-        for _,ring in ipairs({0.48,0.30,0.65}) do
+        for _,ring in ipairs(rings) do
             for j=0,5 do
-                local q=nav_point(center,a+(j-2.5)*0.20,radius*ring,7)
-                if q and distance(q,center)<radius-5 and Location.at(q)==0 then
+                local q=nav_point(center,a+(j-2.5)*0.20,ring,indoors and 2.5 or 7)
+                if q and Location.in_zone(zone,q,Location.at(q),5)
+                    and (not indoors or math.abs(q.z-center.z)<=1.8) then
                     local clear=true
                     for _,p in ipairs(posts) do
-                        if distance(q,p)<8 then clear=false; break end
+                        if distance(q,p)<(indoors and 3 or 8) then clear=false; break end
                     end
                     if clear then found=q; break end
                 end
@@ -130,8 +135,10 @@ function Backup.begin(ctx,config)
     ctx.cast=NPC.Director.new({default_cleanup_mode="release",auto_cleanup_on_unload=false,
         prune_dead_on_tick=false})
     if not ctx.center then ctx.failure="Zone location unavailable"; return end
-    if Location.of(ctx.owner)~=0 then ctx.failure="Backup needs an outdoor zone"; return end
-    ctx.posts=make_posts(ctx.center,ctx.radius,ctx.team_size)
+    ctx.zone_interior=Location.of(ctx.owner)
+    if ctx.zone_interior==nil then ctx.failure="Zone interior unavailable";return end
+    ctx.arrival_origins={}
+    ctx.posts=make_posts(ctx.center,ctx.radius,ctx.team_size,ctx.zone_interior)
     if not ctx.posts then ctx.failure="No suitable patrol positions"; return end
     ctx.models=select_models()
     if #ctx.models==0 then ctx.failure="No backup models available"; return end
@@ -144,36 +151,30 @@ end
 local function spawn_next(ctx)
     local index=ctx.next_member
     local post=ctx.posts[index]
-    local q=nil
-    for i=0,6 do
-        local v=if i==0 then post else nav_point(post,i*math.pi/3,6,3)
-        if inside(ctx,v,5) and Location.at(v)==0 then
-            local out=buffer.create(16)
-            local found=read("PED::GET_CLOSEST_PED","v3,f32,b,b,buf,b,b,b,b->b",
-                v.x,v.y,v.z,3.0,true,true,out,false,false,false,false)
-            if found==false then q=v; break end
-        end
-    end
+    local avoid=ctx.arrival_origins or {}
+    ctx.arrival_origins=avoid
+    local q=Arrival.foot(ctx.center,ctx.zone_interior or 0,avoid,post)
     if not q then
         ctx.spawnRetries=(ctx.spawnRetries or 0)+1
         ctx.spawnDelay=1
-        if ctx.spawnRetries>=5 then ctx.failure="Patrol spawn positions occupied or unavailable" end
+        if ctx.spawnRetries>=5 then ctx.failure="No safe outdoor approach for backup" end
         return
     end
     ctx.spawnRetries=0
+    table.insert(avoid,q)
     local model=ctx.models[(index-1)%#ctx.models+1]
     ctx.pending=true
     ctx.cast:spawn_async({model=model,x=q.x,y=q.y,z=q.z,heading=0,
         snap_ground=false,behavior="none",block_non_temp_events=true,
         tag="vice_backup",search_radius=3,timeout_ms=15000},function(ped,err)
         ctx.pending=false
-        ctx.spawn_result={ped=ped,error=err,index=index}
+        ctx.spawn_result={ped=ped,error=err,index=index,origin=q}
     end)
 end
 local function setup_member(ctx,result,replacement)
     local ped=result.ped
     if not alive(ped) or ped==ctx.owner or (ctx.is_friendly and ctx.is_friendly(ped))
-        or not inside(ctx,pos(ped),0) or Location.of(ped)~=0 then return false end
+        or Location.of(ped)~=0 or distance(pos(ped),result.origin)>8 then return false end
     for _,member in ipairs(ctx.members) do
         if member.ped==ped then return false end
     end
@@ -194,9 +195,40 @@ local function setup_member(ctx,result,replacement)
     end
     local member={ped=ped,post=post,index=result.index,command=99,profile=profile,
         task=nil,target=nil,patrol_wait=0,goal=nil,goal_age=0}
-    if not inside(ctx,pos(ped),0) then Actor.cancel(ctx.bridge,profile);return false end
     if not replacement then table.insert(ctx.members,member);ctx.team_alive=#ctx.members end
     return member
+end
+-- A person is ready only at the assigned post, on the right floor,
+-- with the confirmed equipment/profile. Walk concurrently with serial creation.
+local function arrival_ready(ctx,m,dt)
+    if not alive(m.ped) then return false,"Backup member lost before arrival" end
+    local p=pos(m.ped)
+    if not p then return false,"Backup member position unavailable" end
+    local profileReady=true
+    if ctx.bridge then
+        local ok,why=Actor.poll(ctx.bridge,m.profile)
+        if ok==false then return false,why end
+        profileReady=ok==true
+    end
+    local key=ctx.armed and read("WEAPON::GET_BEST_PED_WEAPON","h,b,b->u32",m.ped,false,false) or nil
+    local armed=not ctx.armed or (type(key)=="number" and key~=0 and key~=0x5595784F and
+        read("WEAPON::IS_WEAPON_VALID","u32->b",key)==true and
+        read("WEAPON::HAS_PED_GOT_WEAPON","h,u32,i32,b->b",m.ped,key,0,false)==true)
+    if not armed or not profileReady then
+        m.gear_wait=(m.gear_wait or 0)+dt
+        if m.gear_wait>12 then return false,"Backup equipment unavailable" end
+    else m.gear_wait=0 end
+    m.command=(m.command or 0)+dt
+    local arrived=Location.in_zone(ctx,p,Location.of(m.ped),0) and distance(p,m.post)<=4
+        and ((ctx.zone_interior or 0)==0 or math.abs(p.z-m.post.z)<=1.8)
+    if not arrived then
+        Runtime.issue(m,"arrive",5,function()return walk(m.ped,m.post,2.2)end,"task","command")
+        return false
+    end
+    Runtime.issue(m,"arrived",4,function()
+        return call("TASK::TASK_STAND_STILL","h,i32->",m.ped,5000)
+    end,"task","command")
+    return armed and profileReady
 end
 function Backup.dispatch(ctx,dt)
     if ctx.failure then return false,ctx.failure end
@@ -206,39 +238,24 @@ function Backup.dispatch(ctx,dt)
         if not ctx.pending then return false,"Backup cancelled" end
         return false
     end
-    if ctx.elapsed>85 then return false,"Backup arrival timed out" end
+    if ctx.elapsed>165 then return false,"Backup arrival timed out" end
     if ctx.spawn_result then
         local result=ctx.spawn_result; ctx.spawn_result=nil
         if not setup_member(ctx,result) then return false,ctx.failure or "Backup member unavailable" end
         ctx.next_member=ctx.next_member+1
     end
-    ctx.ai_status=string.format("Deploying team %d/%d",#ctx.members,ctx.team_size)
-    if #ctx.members==ctx.team_size then
-        local ready=0
-        for _,m in ipairs(ctx.members) do
-            if not alive(m.ped) or Location.of(m.ped)~=0 or not inside(ctx,pos(m.ped),0) then
-                return false,"Team not ready in zone"
-            end
-            local profileReady=true
-            if ctx.bridge then
-                local ok,reason=Actor.poll(ctx.bridge,m.profile)
-                if ok==false then return false,reason end
-                profileReady=ok==true
-            end
-            local key=ctx.armed and read("WEAPON::GET_BEST_PED_WEAPON","h,b,b->u32",m.ped,false,false) or nil
-            if profileReady and (not ctx.armed or (type(key)=="number" and key~=0 and key~=0x5595784F and
-                read("WEAPON::IS_WEAPON_VALID","u32->b",key)==true and
-                read("WEAPON::HAS_PED_GOT_WEAPON","h,u32,i32,b->b",m.ped,key,0,false)==true)) then
-                ready=ready+1
-            end
-        end
-        ctx.team_ready=ready
-        if ready==ctx.team_size then Protection.poll(ctx,0); ctx.ai_status="Patrol active"; return true end
-        ctx.gear_wait=(ctx.gear_wait or 0)+dt
-        ctx.ai_status="Confirming team equipment"
-        if ctx.gear_wait>6 then return false,"Team equipment unavailable" end
-        return false
+    local ready=0
+    for _,m in ipairs(ctx.members) do
+        local ok,why=arrival_ready(ctx,m,dt)
+        if why then return false,why end
+        if ok then ready+=1 end
     end
+    ctx.team_ready=ready
+    ctx.ai_status=string.format("Arriving from street %d/%d",ready,ctx.team_size)
+    if ready==ctx.team_size and #ctx.members==ctx.team_size then
+        Protection.poll(ctx,0);ctx.ai_status="Patrol active";return true
+    end
+    if #ctx.members==ctx.team_size then return false end
     ctx.spawnDelay=math.max(0,(ctx.spawnDelay or 0)-dt)
     if not ctx.pending and ctx.spawnDelay==0 then spawn_next(ctx) end
     return false
@@ -250,6 +267,13 @@ end
 local function sector_goal(ctx,m)
     -- Each member covers a different wedge of the fixed zone, rather than
     -- walking tiny circles around a single point.
+    if (ctx.zone_interior or 0)~=0 then
+        for i=1,5 do
+            local q=nav_point(m.post,math.random()*math.pi*2,2.5,2)
+            if q and Location.in_zone(ctx,q,Location.at(q),5) and math.abs(q.z-m.post.z)<=1.8 then return q end
+        end
+        return m.post
+    end
     local a=math.atan2(m.post.y-ctx.center.y,m.post.x-ctx.center.x)
     for _=1,5 do
         local angle=a+(math.random()*0.8-0.4)
@@ -261,7 +285,7 @@ local function sector_goal(ctx,m)
 end
 local function patrol(ctx,m,p,dt)
     if m.target then stop_task(m) end
-    if not inside(ctx,p,5) or Location.of(m.ped)~=0 then
+    if not Location.in_zone(ctx,p,Location.of(m.ped),5) then
         if m.task~="return" then stop_task(m) end
         set_task(m,"return",2,function() return walk(m.ped,m.post,2.5) end)
         return "return"
@@ -286,7 +310,7 @@ end
 function Backup.tick(ctx,dt)
     ctx.cast:tick(dt)
     if ctx.proactive==nil then ctx.proactive=true end
-    local customerInside=inside(ctx,pos(ctx.owner),0) and Location.of(ctx.owner)==0
+    local customerInside=Location.in_zone(ctx,pos(ctx.owner),Location.of(ctx.owner),0)
     if not customerInside and ctx.protection then
         -- Drop customer threats immediately. Team self-defense stays active.
         for ped,foe in pairs(ctx.protection.foes) do
@@ -312,13 +336,13 @@ function Backup.tick(ctx,dt)
             m.command=m.command+dt
             local p=pos(m.ped)
             -- Enforce the fixed boundary every tick, not only on a threat scan.
-            if m.target and (not inside(ctx,p,3) or Location.of(m.ped)~=0
+            if m.target and (not Location.in_zone(ctx,p,Location.of(m.ped),3)
                 or not alive(m.target) or not Protection.within(ctx,m.target)
                 or (not customerInside and (not ctx.protection or not ctx.protection.foes[m.target]))) then
                 if not Protection.within(ctx,m.target) then Protection.forget(ctx,m.target) end
                 stop_task(m)
             end
-            if not inside(ctx,p,0) or Location.of(m.ped)~=0 then
+            if not Location.in_zone(ctx,p,Location.of(m.ped),0) then
                 if m.task~="return" then stop_task(m) end
                 set_task(m,"return",2,function() return walk(m.ped,m.post,2.5) end)
             end
@@ -362,7 +386,7 @@ function Backup.tick(ctx,dt)
             local p=entry.position
             local target
             local injured=Policy.injured(m,Actor.ratio(m.ped))
-            if not injured and inside(ctx,p,5) and Location.of(m.ped)==0 then
+            if not injured and Location.in_zone(ctx,p,Location.of(m.ped),5) then
                 local available={}
                 for _,e in ipairs(enemies) do
                     if (assignments[e.ped] or 0)<2 then table.insert(available,e) end
@@ -414,6 +438,7 @@ function Backup.replace_begin(ctx,index)
     ctx.alliances[lost.ped]=nil
     if exists(lost.ped) then ctx.cast:release(lost.ped) end
     ctx.next_member=index;ctx.spawnRetries=0;ctx.spawnDelay=0
+    ctx.arrival_origins={}
     ctx.pending=false;ctx.spawn_result=nil;ctx.failure=nil
     ctx.replacement_elapsed=0;ctx.replacement_member=nil;ctx.replacement_ped=nil
     ctx.ai_status="Deploying replacement"
@@ -458,7 +483,7 @@ function Backup.replace_step(ctx,dt)
     local reason=Backup.tick(ctx,dt)
     if reason and reason~="Backup team lost" then return false,reason end
     if ctx.failure then return false,ctx.failure end
-    if ctx.replacement_elapsed>85 then return false,"Replacement arrival timed out" end
+    if ctx.replacement_elapsed>135 then return false,"Replacement arrival timed out" end
     if ctx.spawn_result then
         local result=ctx.spawn_result;ctx.spawn_result=nil
         if result.ped and result.ped~=ctx.owner and not (ctx.is_friendly and ctx.is_friendly(result.ped)) then
@@ -470,23 +495,14 @@ function Backup.replace_step(ctx,dt)
     end
     local m=ctx.replacement_member
     if m then
-        if not alive(m.ped) or not inside(ctx,pos(m.ped),0) or Location.of(m.ped)~=0 then return false,"Replacement unavailable" end
-        if ctx.bridge then
-            local ok,why=Actor.poll(ctx.bridge,m.profile)
-            if ok==false then return false,why end
-            if ok~=true then return false end
-        end
-        local key=ctx.armed and read("WEAPON::GET_BEST_PED_WEAPON","h,b,b->u32",m.ped,false,false) or nil
-        local armed=not ctx.armed or (type(key)=="number" and key~=0 and key~=0x5595784F and
-            read("WEAPON::IS_WEAPON_VALID","u32->b",key)==true and
-            read("WEAPON::HAS_PED_GOT_WEAPON","h,u32,i32,b->b",m.ped,key,0,false)==true)
-        if armed then
+        local ready,why=arrival_ready(ctx,m,dt)
+        if why then return false,why end
+        if ready then
             table.insert(ctx.members,m);ctx.team_alive=(ctx.team_alive or 0)+1
             ctx.replacement_member=nil;ctx.replacement_ped=nil;ctx.loss_index=nil
             ctx.ai_status="Patrol replacement ready";return true
         end
-        ctx.replacement_gear=(ctx.replacement_gear or 0)+dt
-        if ctx.replacement_gear>8 then return false,"Replacement weapon unavailable" end
+        ctx.ai_status="Replacement approaching from street"
         return false
     end
     ctx.spawnDelay=math.max(0,(ctx.spawnDelay or 0)-dt)
@@ -496,14 +512,15 @@ function Backup.replace_step(ctx,dt)
 end
 
 function Backup.relocate(ctx)
-    if Location.of(ctx.owner)~=0 then return false,"Move outdoors first" end
+    local interior=Location.of(ctx.owner)
+    if interior==nil then return false,"Location unavailable" end
     local center=pos(ctx.owner)
     if not center or distance(center,ctx.center)>ctx.radius*2 then
         return false,"Move closer to the current zone"
     end
-    local posts=make_posts(center,ctx.radius,ctx.team_size)
+    local posts=make_posts(center,ctx.radius,ctx.team_size,interior)
     if not posts then return false,"No suitable patrol positions" end
-    ctx.center=center; ctx.posts=posts
+    ctx.center=center; ctx.posts=posts;ctx.zone_interior=interior
     ctx.protection=nil
     for _,m in ipairs(ctx.members) do
         m.post=posts[m.index]; m.goal=nil; m.patrol_wait=0; m.goal_age=0; m.retryAt=nil

@@ -40,7 +40,7 @@ local function within(ctx,h)
     local center,radius=boundary(ctx)
     local id=Location.of(h)
     if id==nil then return false end
-    if ctx.center then return id==0 and dist(p,center)<=radius end
+    if ctx.center then return Location.in_zone(ctx,p,id,0) end
     if center then return id==Location.of(ctx.ped) and dist(p,center)<=radius end
     return (id==Location.of(ctx.owner) and dist(p,pos(ctx.owner))<=radius)
         or (ctx.ped and id==Location.of(ctx.ped) and dist(p,pos(ctx.ped))<=radius)
@@ -53,7 +53,7 @@ local function victim_allowed(ctx,v,p)
     if not p then return false end
     local center,radius=boundary(ctx)
     if center and dist(p,center)>radius then return false end
-    if ctx.center then return Location.of(v)==0 end
+    if ctx.center then return Location.in_zone(ctx,p,Location.of(v),0) end
     if ctx.mode=="hold" and v==ctx.owner then
         local id=Location.of(ctx.ped)
         return id~=nil and id==Location.of(v)
