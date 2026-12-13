@@ -1,4 +1,4 @@
--- Vice Services v1.0.2 | VISE Luau
+-- Vice Services v1.0.3 | VISE Luau
 -- Install: copy the repository scripts/ tree into <runner>/scripts/.
 -- Requires the upstream phone_app, npc_director and world_nav modules.
 local Display = require("vcser_display")
@@ -84,6 +84,7 @@ local bodyguard = {
     dispatch = BodyguardAI.dispatch,
     tick = BodyguardAI.tick,
     stop = BodyguardAI.stop,
+    drain = BodyguardAI.drain,
     cancel = BodyguardAI.cancel,
     set_mode = BodyguardAI.set_mode,
 }
@@ -101,6 +102,7 @@ local backup = {
     dispatch = BackupAI.dispatch,
     tick = BackupAI.tick,
     stop = BackupAI.stop,
+    drain = BackupAI.drain,
     cancel = BackupAI.cancel,
     relocate = BackupAI.relocate,
     replace_begin=BackupAI.replace_begin, replace_step=BackupAI.replace_step, replace_abort=BackupAI.replace_abort,
@@ -114,13 +116,13 @@ table.insert(services, {
     flex_time=true, term_default=2,
     transports=Driver.styles, options_label="Driving style", options_default=2,
     begin=Driver.begin, dispatch=Driver.dispatch, tick=Driver.tick,
-    stop=Driver.stop, cancel=Driver.cancel, command=Driver.command,
+    stop=Driver.stop, drain=Driver.drain, cancel=Driver.cancel, command=Driver.command,
 })
 
 table.insert(services, {
     id="medical", label="Medical", price=CONFIG.medical_price, oneShot=true,
     begin=Medical.begin, dispatch=Medical.dispatch, tick=Medical.tick,
-    stop=Medical.stop, cancel=Medical.cancel,
+    stop=Medical.stop, drain=Medical.drain, cancel=Medical.cancel,
 })
 
 -- One live order per service.
@@ -268,7 +270,9 @@ local function rebuild()
         if order.replacements~=nil and (id=="bodyguard" or id=="backup") then
             table.insert(rows,{kind="info",label="Replacements: "..order.replacements})
         end
-        if order.state == "dispatch" or order.state=="replacing" then
+        if order.state=="ending" then
+            table.insert(rows,{kind="info",label="Cleaning up service"})
+        elseif order.state == "dispatch" or order.state=="replacing" then
             if order.state=="replacing" then
                 table.insert(rows,{kind="info",label="Replacement / time paused"})
                 table.insert(rows,{kind="info",label="Paid: $"..tostring(order.paid_amount).." / Bank"})
@@ -328,7 +332,7 @@ local function rebuild()
             local base=Order.quote(s,1,1,s.options_default or 1)
             local listed=base and ((s.flex_time and "From $" or "$")..base.price) or "Unavailable"
             if s.id=="bodyguard" and CONFIG.bodyguard_diagnostic then listed="Test" end
-            table.insert(rows, action(s.label, active and (active.state == "active" and "Active" or (active.state=="replacing" and "Replacing" or "Dispatching")) or listed, function()
+            table.insert(rows, action(s.label, active and (active.state == "active" and "Active" or (active.state=="replacing" and "Replacing" or (active.state=="ending" and "Ending" or "Dispatching"))) or listed, function()
                 if orders[s.id] then
                     focus_id = s.id; page = "detail"
                 else
@@ -403,7 +407,9 @@ vise.on_tick(function(dt)
         if pending_action then
             local cmd = pending_action; pending_action = nil
             local ctx = cmd.id and orders[cmd.id] or nil
-            if cmd.kind == "hire" then request(cmd.service,cmd.term,cmd.gear,cmd.option)
+            local current=player()
+            if not current or (ctx and ctx.owner~=current) then notice("Customer unavailable")
+            elseif cmd.kind == "hire" then request(cmd.service,cmd.term,cmd.gear,cmd.option)
             elseif cmd.kind == "cancel" and ctx and (ctx.state == "dispatch" or ctx.state=="replacing") and ctx.service.cancel then
                 local ok,err=pcall(ctx.service.cancel,ctx)
                 if not ok then finish(ctx,"Cancellation failed"); vise.log(tostring(err)) else dirty=true end
@@ -428,7 +434,7 @@ vise.on_tick(function(dt)
             local ctx = orders[service.id]
             local show = if service.id=="medical" then CONFIG.show_medical_blips
                 elseif service.id=="chauffeur" then CONFIG.show_chauffeur_blip else CONFIG.show_guard_blips
-            if ctx and show then
+            if ctx and ctx.state~="ending" and show then
                 local ok,err=pcall(Markers.sync,ctx,dt,alive,exists)
                 if not ok then vise.log("Vice Services markers: "..tostring(err)); ctx.markerTimer=5 end
             end

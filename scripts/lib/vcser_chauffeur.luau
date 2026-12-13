@@ -1,6 +1,7 @@
 -- The customer selects the car by sitting in it. Never take a nearby car.
 local NPC = require("npc_director")
 local Location = require("vcser_location")
+local Cleanup = require("vcser_cleanup")
 local Driver = {styles={"Relaxed","Normal","Express"}}
 local speeds = {Relaxed=10, Normal=15, Express=21}
 local models = {
@@ -266,6 +267,15 @@ function Driver.tick(c,dt)
     c.goal=q
 end
 
+function Driver.drain(c,dt)
+    if not Cleanup.drain_cast(c.cast,dt) then return false end
+    if alive(c.ped) and exists(c.car) and seat(c,-1)==c.ped then
+        if stopped(c) then task("TASK_LEAVE_ANY_VEHICLE","h,i32,i32->",c.ped,0,0) else brake(c) end
+        c.cleanup_exit=(c.cleanup_exit or 0)+dt
+        return c.cleanup_exit>=12
+    end
+    return true
+end
 function Driver.stop(c)
     if c.cast then
         if alive(c.ped) then

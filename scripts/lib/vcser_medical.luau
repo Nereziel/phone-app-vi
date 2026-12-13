@@ -4,6 +4,7 @@ local Helpers = require("vise_helpers")
 local Spawn = require("vcser_vehicle_spawn")
 local Road = require("vcser_road")
 local Location = require("vcser_location")
+local Cleanup = require("vcser_cleanup")
 local Medical = {}
 
 local function call(name,sig,...)
@@ -261,6 +262,22 @@ function Medical.cancel(c)
     c.cancelled=true
     c.ai_status="Cancelling dispatch"
 end
+function Medical.drain(c,dt)
+    if c.phase=="match" and c.before then
+        local done,ride=Cleanup.drain_vehicle(c,dt,Spawn,c.before,c.spawn,c.model)
+        if not done then return false end
+        c.ride=ride or c.ride;c.before=nil
+    end
+    if not Cleanup.drain_cast(c.cast,dt) then return false end
+    if exists(c.ped) and exists(c.ride) and driving(c) then
+        call("VEHICLE::SET_VEHICLE_SIREN","h,b->",c.ride,false)
+        if stopped(c) then call("TASK::TASK_LEAVE_ANY_VEHICLE","h,i32,i32->",c.ped,0,0)
+        else call("TASK::TASK_VEHICLE_TEMP_ACTION","h,h,i32,i32->",c.ped,c.ride,27,1500) end
+        c.cleanup_exit=(c.cleanup_exit or 0)+dt
+        return c.cleanup_exit>=12
+    end
+    return true
+end
 function Medical.stop(c)
     releaseModel(c)
     if exists(c.ride) then
@@ -269,7 +286,10 @@ function Medical.stop(c)
         buffer.writestring(b,0,c.ride)
         call("ENTITY::SET_VEHICLE_AS_NO_LONGER_NEEDED","buf->",b)
     end
-    if exists(c.ped) then call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS","h,b->",c.ped,false) end
+    if exists(c.ped) then
+        if insideCar(c.ped)==false then NPC.clear_tasks(c.ped,false) end
+        call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS","h,b->",c.ped,false)
+    end
     if c.cast then c.cast:cleanup("release") end
 end
 return Medical

@@ -28,7 +28,7 @@ local function choose_spawn(snapshot,model,distant)
     -- Keep the road node within the nearby-list observation radius.
     local start=math.random(0,7)
     local ring,minDist,maxDist=30,22,35
-    if distant then ring,minDist,maxDist=35,32,37 end
+    if distant then ring,minDist,maxDist=54,50,55 end
     for i=0,7 do
         local a=((start+i)%8)*math.pi/4
         local q=road({x=p.x+ring*math.cos(a),y=p.y+ring*math.sin(a),z=p.z})

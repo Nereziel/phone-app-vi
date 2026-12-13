@@ -38,7 +38,7 @@ local mods={
     world_nav={add_entity_blip=function(p,opts)added+=1;return added end,add_radius_blip=function()added+=1;return added end,remove_blip=function(id)removed+=1 end},
 }
 local function require(k)return assert(mods[k],k)end
-${["location","markers","road","nearby","protection","equipment","order","actor","ai_policy","ai_runtime","arrival","team_transport"].map(n=>fs.existsSync("scripts/lib/vcser_"+n+".luau")?"mods.vcser_"+n+"=(function()\n"+mod(n)+"\nend)()":"").join("\n")}
+${["location","markers","road","nearby","protection","equipment","order","actor","ai_policy","ai_runtime","arrival","team_transport","cleanup"].map(n=>fs.existsSync("scripts/lib/vcser_"+n+".luau")?"mods.vcser_"+n+"=(function()\n"+mod(n)+"\nend)()":"").join("\n")}
 local ai=(function() ${mod("bodyguard_ai")} end)()
 local backup=(function() ${mod("backup_ai")} end)()
 local function order()

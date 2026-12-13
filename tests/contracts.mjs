@@ -148,6 +148,7 @@ mods.vcser_actor=(function() ${mod("actor")} end)()
 mods.vcser_ai_policy=(function() ${mod("ai_policy")} end)()
 mods.vcser_ai_runtime=(function() ${mod("ai_runtime")} end)()
 ${fs.existsSync("scripts/lib/vcser_team_transport.luau")?"mods.vcser_team_transport=(function()"+mod("team_transport")+" end)()":""}
+mods.vcser_cleanup=(function() ${mod("cleanup")} end)()
 local Backup=(function() ${mod("backup_ai")} end)()
 local ctx={owner=owner,cast=cast,center=point,radius=60,team_size=4,armed=true,scan_timer=0,alliances={},
     posts={point,{x=120,y=200,z=30}},models={"0x0000000000000001"},
@@ -251,7 +252,7 @@ local function scenario(capacity,occupied,cancel)
             copy=function()return coords[car] and {car} or {},false end},
         vcser_protection={align=function()return true end,poll=function()return false end,restore=noop}}
     local function require(k)return assert(mods[k],k)end
-    ${["location","vehicle_spawn","road","arrival","actor","ai_policy","ai_runtime","team_transport"].map(n=>fs.existsSync("scripts/lib/vcser_"+n+".luau")?"mods.vcser_"+n+"=(function()"+mod(n)+" end)()":"").join("\n")}
+    ${["location","vehicle_spawn","road","arrival","actor","ai_policy","ai_runtime","team_transport","cleanup"].map(n=>fs.existsSync("scripts/lib/vcser_"+n+".luau")?"mods.vcser_"+n+"=(function()"+mod(n)+" end)()":"").join("\n")}
     local Backup=(function() ${mod("backup_ai")} end)()
     local ctx={owner=owner,transport="60 m"}
     Backup.begin(ctx,{})

@@ -17,7 +17,7 @@ function Manager:is_friendly(ped)
 end
 function Manager:lease_busy(ctx,includeWaiting)
     for _,other in pairs(self.orders) do
-        if other~=ctx and (other.state=="dispatch" or (other.state=="replacing" and (includeWaiting or other.replacement_started))) then return true end
+        if other~=ctx and (other.state=="dispatch" or other.state=="ending" or (other.state=="replacing" and (includeWaiting or other.replacement_started))) then return true end
     end
     return false
 end
@@ -142,9 +142,33 @@ function Manager:advance_replacement(ctx,dt)
     ctx.resume_mode=nil;ctx.resume_point=nil
     self:notice(ctx.service.label.." replacement ready")
 end
+-- Owner loss is terminal even if the same player handle returns on respawn.
+-- Keep the spawn lease until existing accepted work drains, but never run
+-- service dispatch/tick/payment/replacement during this state.
+function Manager:advance_termination(ctx,dt)
+    ctx.cleanup_age=(ctx.cleanup_age or 0)+dt
+    if not ctx.service.drain then self:finish(ctx,"Service ended: customer unavailable");return end
+    local ok,done=pcall(ctx.service.drain,ctx,dt)
+    if not ok then self:log(done);self:finish(ctx,"Service ended: cleanup error");return end
+    if done or ctx.cleanup_age>=35 then
+        self:finish(ctx,done and "Service ended: customer unavailable" or "Service ended: cleanup timed out")
+    end
+end
+function Manager:terminate(ctx,dt)
+    ctx.state="ending"
+    ctx.cancelled=true
+    ctx.ending=true
+    ctx.ai_status="Ending service / customer unavailable"
+    ctx.cleanup_age=0
+    local ok,err=pcall(self.deps.markers.clear,ctx)
+    if not ok then self:log(err) end
+    self:notice(ctx.ai_status)
+    self:advance_termination(ctx,dt)
+end
 function Manager:advance(ctx,dt)
-    if not ctx then return end
-    if self.deps.player()~=ctx.owner then self:finish(ctx,"Service ended: player changed");return end
+    if not ctx or self.orders[ctx.service.id]~=ctx then return end
+    if ctx.state=="ending" then self:advance_termination(ctx,dt);return end
+    if self.deps.player()~=ctx.owner then self:terminate(ctx,dt);return end
     if ctx.state=="replacing" then self:advance_replacement(ctx,dt);return end
     if ctx.state=="dispatch" then
         local ok,ready,why=pcall(ctx.service.dispatch,ctx,dt)

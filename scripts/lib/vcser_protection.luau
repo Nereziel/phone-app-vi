@@ -291,7 +291,7 @@ end
 
 function Protection.restore(ctx)
     local ped=ctx.ped
-    if ctx.pairBlock and live(ctx.owner) then
+    if ctx.pairBlock and handle(ctx.owner) and read("ENTITY::DOES_ENTITY_EXIST","h->b",ctx.owner)==true then
         call("PED::_SET_BLOCK_EVENTS_FOR_BUDDY_PEDS","h,h,b,b->",ctx.owner,ctx.ped,false,false)
     end
     if ctx.shield then

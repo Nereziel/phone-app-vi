@@ -8,6 +8,7 @@ local Policy = require("vcser_ai_policy")
 local Runtime = require("vcser_ai_runtime")
 local Arrival = require("vcser_arrival")
 local Team = require("vcser_team_transport")
+local Cleanup = require("vcser_cleanup")
 local Backup = {}
 Backup.radii = {"40 m", "60 m", "90 m"}
 local ZERO = string.rep("\0",16)
@@ -159,7 +160,10 @@ local function spawn_next(ctx)
     local q
     if ctx.state~="replacing" and ctx.team_trip and ctx.team_trip.phase=="boarding" and not ctx.replacing_member then
         q=Team.spawn_point(ctx,avoid)
-    else q=Arrival.foot(ctx.center,ctx.zone_interior or 0,avoid,post) end
+    else
+        local customer=pos(ctx.owner)
+        if customer then q=Arrival.foot(ctx.center,ctx.zone_interior or 0,avoid,post,customer) end
+    end
     if not q then
         ctx.spawnRetries=(ctx.spawnRetries or 0)+1
         ctx.spawnDelay=1
@@ -576,6 +580,23 @@ end
 function Backup.cancel(ctx)
     ctx.cancelled=true
     ctx.ai_status="Cancelling backup"
+end
+function Backup.drain(ctx,dt)
+    if ctx.blip then Nav.remove_blip(ctx.blip);ctx.blip=nil end
+    if ctx.replacement_member then Actor.cancel(ctx.bridge,ctx.replacement_member.profile) end
+    for _,m in ipairs(ctx.members or {}) do
+        Actor.cancel(ctx.bridge,m.profile)
+        if not m.cleanup_quiet and alive(m.ped) then
+            if read("PED::IS_PED_IN_ANY_VEHICLE","h,b,b,b->b",m.ped,false,false,false)==false then NPC.clear_tasks(m.ped,false) end
+            local link=ctx.alliances and ctx.alliances[m.ped]
+            if link then Protection.restore(link);ctx.alliances[m.ped]=nil end
+            call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS","h,b->",m.ped,false)
+            m.cleanup_quiet=true
+        end
+    end
+    if not Cleanup.drain_cast(ctx.cast,dt) then return false end
+    ctx.pending=false
+    return Team.cancel(ctx,dt)
 end
 function Backup.stop(ctx)
     Team.stop(ctx)

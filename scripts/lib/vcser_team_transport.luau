@@ -148,7 +148,7 @@ function Team.prepare(ctx,dt)
         t.abandoned=why or "Vehicle snapshot unavailable"
         return false
     end
-    local candidate,err=Spawn.match(t.before,after,t.origin,t.model)
+    local candidate,err=Spawn.match(t.before,after,t.origin,t.model,true)
     if err then t.abandoned=err;return false end
     if not candidate or candidate~=t.candidate then t.candidate=candidate;return false end
     ctx.ride=candidate
@@ -183,7 +183,7 @@ function Team.spawn_point(ctx,avoid)
             if finite(x) and finite(y) and finite(z) and (x~=0 or y~=0 or z~=0) then
                 local q={x=x,y=y,z=z}
                 local d=dist(p,q)
-                local clear=d>=3 and d<=9 and dist(ctx.center,q)>=28 and math.abs(q.z-p.z)<2 and Location.at(q)==0
+                local clear=d>=3 and d<=9 and dist(ctx.center,q)>=50 and dist(pos(ctx.owner),q)>=50 and math.abs(q.z-p.z)<2 and Location.at(q)==0
                 for _,prev in ipairs(avoid) do if dist(q,prev)<3.5 then clear=false;break end end
                 if clear and read("PED::GET_CLOSEST_PED","v3,f32,b,b,buf,b,b,b,b->b",
                     x,y,z,2.0,true,true,out,false,false,false,false)==false then return q end
@@ -218,12 +218,13 @@ local function all_seated(ctx)
     end
     return true
 end
-local function drive(ctx)
+local function drive(ctx,slow)
     local t=ctx.team_trip
     local ped=driver(ctx)
     if not ped then return false end
+    t.slow=slow==true
     return call("TASK::TASK_VEHICLE_DRIVE_TO_COORD","h,h,v3,f32,i32,u64,i32,f32,f32->",
-        ped,ctx.ride,t.goal.x,t.goal.y,t.goal.z,10.0,0,"0x0000000000000000",786603,6.0,2.0)
+        ped,ctx.ride,t.goal.x,t.goal.y,t.goal.z,t.slow and 9.0 or 18.0,0,"0x0000000000000000",786603,6.0,2.0)
 end
 -- Explicitly distinguish unknown vehicle state from being safely on foot.
 local function exit_team(ctx)
@@ -263,11 +264,14 @@ function Team.trip(ctx,dt)
         if d<=7 and dist(p,t.start)>=10 and Location.of(ctx.ride)==0 then
             brake(ctx);phase(ctx,"park","Parking team SUV")
         elseif t.age>70 then return false,"Backup drive timed out"
+        elseif d<=25 and not t.slow then
+            if not drive(ctx,true) then return false,"Backup approach unavailable" end
+            t.command=0
         elseif t.command>=2 then
             t.stalled=d<t.last_distance-1 and 0 or t.stalled+t.command
             t.last_distance=d;t.command=0
             if t.stalled>16 then return false,"Backup route blocked" end
-            if t.stalled>4 and not drive(ctx) then return false,"Backup route unavailable" end
+            if t.stalled>4 and not drive(ctx,d<=25) then return false,"Backup route unavailable" end
         end
         return false
     elseif t.phase=="park" then

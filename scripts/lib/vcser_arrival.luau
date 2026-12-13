@@ -24,20 +24,20 @@ local function nav(p,probe)
     if dist(p,q)>probe or math.abs(z-p.z)>3 then return nil end
     return q
 end
-function Arrival.foot(center,interior,avoid,post)
+function Arrival.foot(center,interior,avoid,post,customer)
     if not center or interior==nil then return nil end
     local out=buffer.create(16)
     local function clear(q)
         if not q or Location.at(q)~=0 then return false end
         local d=horizontal(center,q)
-        if d<32 or d>65 or math.abs(q.z-center.z)>(interior==0 and 5 or 24) then return false end
+        if d<50 or d>150 or (customer and (horizontal(customer,q)<50 or horizontal(customer,q)>150)) or math.abs(q.z-center.z)>(interior==0 and 5 or 24) then return false end
         if post and dist(post,q)<12 then return false end
         for _,p in ipairs(avoid or {}) do if dist(p,q)<7 then return false end end
         return read("PED::GET_CLOSEST_PED","v3,f32,b,b,buf,b,b,b,b->b",
             q.x,q.y,q.z,3.0,true,true,out,false,false,false,false)==false
     end
     local start=math.random(0,7)
-    for _,radius in ipairs({45,55,38}) do
+    for _,radius in ipairs({58,75,95,120,140}) do
         for i=0,7 do
             local angle=((start+i)%8)*math.pi/4
             local r=Road.nearest({x=center.x+radius*math.cos(angle),y=center.y+radius*math.sin(angle),z=center.z})
@@ -51,7 +51,7 @@ function Arrival.foot(center,interior,avoid,post)
         end
     end
     if interior~=0 then return nil end
-    for _,radius in ipairs({45,55,38}) do
+    for _,radius in ipairs({58,75,95,120,140}) do
         for i=0,7 do
             local angle=((start+i)%8)*math.pi/4
             local q=nav({x=center.x+radius*math.cos(angle),y=center.y+radius*math.sin(angle),z=center.z},5)

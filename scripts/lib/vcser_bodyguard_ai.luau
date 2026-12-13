@@ -9,17 +9,18 @@ local Gear = require("vcser_equipment")
 local Actor = require("vcser_actor")
 local Policy = require("vcser_ai_policy")
 local Runtime = require("vcser_ai_runtime")
+local Cleanup = require("vcser_cleanup")
 local AI = {}
 AI.transports = {"Auto", "Car", "Motorcycle", "Scooter", "On foot"}
 -- Model keys from the VISE vehicle and ped catalogs. Scooter = mobility scooter.
 local vehicles = {
-    Car = {speed = 11, label = "car", models = {
+    Car = {speed = 18, label = "car", models = {
         {key="0xD955DFF62D34D472",name="Impaler"},
         {key="0xBF0A70C52349C98F",name="Stanier G2"},
         {key="0x3E06C57806FDECD2",name="Asterope GZ"},
         {key="0xF859BABFBA9680C7",name="Intruder"},
     }},
-    Motorcycle = {speed = 10, label = "motorcycle", models = {
+    Motorcycle = {speed = 19, label = "motorcycle", models = {
         {key="0x10D323D555AC74DB",name="Sanchez"},
         {key="0x87B6C9B709DD0B2F",name="Esskey"},
         {key="0x736D06980A834213",name="Carbon RS"},
@@ -367,7 +368,7 @@ local function spawn_driver(ctx)
         local nx,ny,nz=read("PATH::_FIND_CLOSEST_NAVMESH_POINT","v3,f32,i32->v3",x,y,p.z,4.0,0)
         if finite(nx) and finite(ny) and finite(nz) and (nx~=0 or ny~=0 or nz~=0) then
             local v={x=nx,y=ny,z=nz}
-            if distance(p,v)>=2 and distance(p,v)<=8 and math.abs(nz-p.z)<2 and Location.at(v)==0 then
+            if distance(p,v)>=2 and distance(p,v)<=8 and distance(pos(ctx.owner),v)>=50 and math.abs(nz-p.z)<2 and Location.at(v)==0 then
                 local out=buffer.create(16)
                 if read("PED::GET_CLOSEST_PED","v3,f32,b,b,buf,b,b,b,b->b",
                     nx,ny,nz,3.0,true,true,out,false,false,false,false)==false then q=v; break end
@@ -453,8 +454,11 @@ local function drive_to(ctx,p)
     if distance(pos(ctx.ride),goal)<7 then return false end
     -- Route task, ABI verified statically. Style flags are configurable by code.
     -- The straight-line driving native is deliberately not used across terrain.
+    local slow=distance(pos(ctx.ride),p)<=28
+    ctx.arrival_slow=slow
+    local target=slow and math.min(ctx.spec.speed,9) or ctx.spec.speed
     return call("TASK::TASK_VEHICLE_DRIVE_TO_COORD","h,h,v3,f32,i32,u64,i32,f32,f32->",
-        ctx.ped,ctx.ride,goal.x,goal.y,goal.z,ctx.spec.speed,0,ZERO,786603,6.0,2.0)
+        ctx.ped,ctx.ride,goal.x,goal.y,goal.z,target,0,ZERO,786603,6.0,2.0)
 end
 local function brake(ctx)
     if is_driver(ctx.ped,ctx.ride) then
@@ -601,7 +605,7 @@ function AI.dispatch(ctx,dt)
             if ctx.cancelled then return false,"Order cancelled" end
             on_foot(ctx,(reason or "Snapshot failed").."; walking"); return false
         end
-        local candidate,match_error=VehicleSpawn.match(ctx.vehicle_before,after,ctx.spawn,ctx.spec.model)
+        local candidate,match_error=VehicleSpawn.match(ctx.vehicle_before,after,ctx.spawn,ctx.spec.model,true)
         if match_error then
             if ctx.cancelled then return false,"Order cancelled" end
             on_foot(ctx,match_error.."; walking"); return false
@@ -670,6 +674,8 @@ function AI.dispatch(ctx,dt)
         if not is_driver(ctx.ped,ctx.ride) then release_vehicle(ctx); ctx.actual_transport="On foot"; ctx.vehicle_name=nil; foot_arrival(ctx); return false end
         local d=distance(pos(ctx.ride),p)
         if d<14 or (ctx.command_time>=2 and Location.of(ctx.owner)~=0) then stop_ride(ctx)
+        elseif ctx.last_goal and (d<=28)~=ctx.arrival_slow and ctx.command_time>=.5 then
+            if drive_to(ctx,p) then ctx.last_goal=p;ctx.command_time=0 else stop_ride(ctx) end
         elseif ctx.command_time>=2 or not ctx.last_goal then
             local progressed=ctx.last_distance and ctx.last_distance-d>2
             ctx.stalled=progressed and 0 or ctx.stalled+ctx.command_time
@@ -957,6 +963,38 @@ function AI.cancel(ctx)
     ctx.cancelled=true
     ctx.ai_status="Cancelling order"
 end
+function AI.drain(ctx,dt)
+    Actor.cancel(ctx.bridge,ctx.profile)
+    if ctx.ai=="wait_vehicle" and ctx.vehicle_before then
+        local done,ride=Cleanup.drain_vehicle(ctx,dt,VehicleSpawn,ctx.vehicle_before,ctx.spawn,ctx.spec and ctx.spec.model,true)
+        if not done then return false end
+        ctx.ride=ride or ctx.ride
+        ctx.vehicle_before=nil
+    end
+    local done=Cleanup.drain_cast(ctx.cast,dt)
+    if not done then return false end
+    if not ctx.ped and ctx.spawn_result then
+        local h=ctx.spawn_result.ped
+        if h and h~=ctx.owner and not (ctx.is_friendly and ctx.is_friendly(h)) then ctx.ped=h end
+        ctx.spawn_result=nil
+    end
+    if alive(ctx.ped) then
+        local v=vehicle_of(ctx.ped)
+        if not ctx.cleanup_detached then
+            leave_party(ctx)
+            Protection.restore(ctx)
+            ctx.cleanup_detached=true
+        end
+        if v then
+            local stopped=(speed(v) or math.huge)<.8
+            if is_driver(ctx.ped,ctx.ride) and not stopped then brake(ctx) end
+            if stopped then call("TASK::TASK_LEAVE_ANY_VEHICLE","h,i32,i32->",ctx.ped,0,0) end
+            ctx.cleanup_exit=(ctx.cleanup_exit or 0)+dt
+            return ctx.cleanup_exit>=12
+        end
+    end
+    return true
+end
 function AI.stop(ctx)
     Actor.cancel(ctx.bridge,ctx.profile)
     trace("cleanup; state="..tostring(ctx.ai))
@@ -969,12 +1007,23 @@ function AI.stop(ctx)
         elseif not vehicle_of(ctx.ped) then
             NPC.clear_tasks(ctx.ped,false)
         end
-        leave_party(ctx)
-        Protection.restore(ctx)
+        if not ctx.cleanup_detached then leave_party(ctx); Protection.restore(ctx) end
         call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS","h,b->",ctx.ped,false)
         -- Hand NPC and vehicle back to the world without forcing an exit.
     end
-    if ctx.cast then ctx.cast:cleanup("release") end
+    if ctx.cast then
+        -- Pending callbacks may have produced unconfigured personnel during
+        -- owner-loss drain. Unblock only handles tracked by this director.
+        if ctx.cancelled and type(ctx.cast.peds)=="function" then
+            for _,ped in ipairs(ctx.cast:peds()) do
+                if ped~=ctx.ped and ped~=ctx.owner and alive(ped) and not (ctx.is_friendly and ctx.is_friendly(ped)) then
+                    if read("PED::IS_PED_IN_ANY_VEHICLE","h,b,b,b->b",ped,false,false,false)==false then NPC.clear_tasks(ped,false) end
+                    call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS","h,b->",ped,false)
+                end
+            end
+        end
+        ctx.cast:cleanup("release")
+    end
     release_vehicle(ctx)
     tracing=false
 end

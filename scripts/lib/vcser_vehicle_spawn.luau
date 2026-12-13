@@ -49,8 +49,10 @@ function Spawn.clear_at(snapshot,point,model)
     return true
 end
 
-function Spawn.match(before,after,point,model)
-    if dist(before.center,after.center)>5 or dist(point,after.center)>42 then
+function Spawn.match(before,after,point,model,distant)
+    -- Only protection staging opts into the larger observation bound. The
+    -- real nearby list remains engine-limited (~50–66 m), never assume 150 m.
+    if dist(before.center,after.center)>5 or dist(point,after.center)>(distant and 60 or 42) then
         return nil,"Player moved outside the spawn observation area"
     end
     local candidate=nil
