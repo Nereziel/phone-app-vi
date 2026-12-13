@@ -111,24 +111,39 @@ local owner,dead,survivor,fresh=string.rep("p",16),string.rep("d",16),string.rep
 local known={[owner]=true,[dead]=true,[survivor]=true,[fresh]=true}
 local released,queued={},nil
 local point={x=100,y=200,z=30}
+local freshPosition=point
+local walkGoal=nil
 local vise={native={handle_valid=function(h)return type(h)=="string" and #h==16 end,
     call=function(n,s,a,b,c,d)
         if n=="ENTITY::DOES_ENTITY_EXIST" then return known[a]==true end
         if n=="PED::IS_PED_DEAD_OR_DYING" then return a==dead end
-        if n=="ENTITY::GET_ENTITY_COORDS" then return 100,200,30 end
+        if n=="ENTITY::GET_ENTITY_COORDS" then
+            local q=a==fresh and freshPosition or point
+            return q.x,q.y,q.z
+        end
+        if n=="TASK::TASK_GO_TO_COORD_ANY_MEANS" then walkGoal={x=b,y=c,z=d};return end
         if n=="PATH::_FIND_CLOSEST_NAVMESH_POINT" then return a,b,c end
         if n=="PED::GET_CLOSEST_PED" then return false end
         if n=="WEAPON::GET_BEST_PED_WEAPON" then return 0x5875B5DC end
         if n=="WEAPON::IS_WEAPON_VALID" or n=="WEAPON::HAS_PED_GOT_WEAPON" then return true end
     end}}
 local cast={release=function(_,h)released[h]=true end,
-    spawn_async=function(_,opts,cb)queued=cb;assert(opts.x==100 and opts.y==200)end,
+    spawn_async=function(_,opts,cb)
+        queued=cb
+        freshPosition={x=opts.x,y=opts.y,z=opts.z}
+        assert((opts.x-100)^2+(opts.y-200)^2>=32^2,"replacement starts outside immediate area")
+    end,
     tick=function()if queued then local cb=queued;queued=nil;cb(fresh,nil)end end}
 local noop=function()end
 local mods={npc_director={give_loadout=function()return true end,LOADOUTS={POLICE_OFFICER=1},clear_tasks=noop},
-    world_nav={},vcser_location={of=function()return 0 end,at=function()return 0 end},
+    world_nav={},vcser_vehicle_spawn={clear_at=function()return true end},
     vcser_protection={align=function()return true end,poll=function()return false end,restore=noop}}
 local function require(k)return assert(mods[k],k)end
+mods.vcser_location=(function() ${mod("location")} end)()
+local loc=mods.vcser_location
+loc.of=function()return 0 end;loc.at=function()return 0 end
+mods.vcser_road=(function() ${mod("road")} end)()
+${fs.existsSync("scripts/lib/vcser_arrival.luau")?"mods.vcser_arrival=(function()"+mod("arrival")+" end)()":""}
 mods.vcser_actor=(function() ${mod("actor")} end)()
 mods.vcser_ai_policy=(function() ${mod("ai_policy")} end)()
 mods.vcser_ai_runtime=(function() ${mod("ai_runtime")} end)()
@@ -144,6 +159,9 @@ assert(#ctx.members==1 and ctx.members[1].ped==survivor)
 assert(not Backup.replace_step(ctx,.5))
 assert(ctx.pending and not ctx.replacement_member)
 local ok,why=Backup.replace_step(ctx,.5)
+assert(not ok and not why and walkGoal and walkGoal.x==100 and walkGoal.y==200,"replacement must walk before ready")
+freshPosition=point
+ok,why=Backup.replace_step(ctx,.5)
 assert(ok and not why)
 assert(ctx.center==point and #ctx.members==2 and ctx.members[1].ped==survivor)
 assert(ctx.members[2].ped==fresh and ctx.members[2].index==1 and ctx.members[2].post==point)

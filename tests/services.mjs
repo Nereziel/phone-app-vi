@@ -9,13 +9,16 @@ state.loadstring(read("scripts/vice_services.luau"),"main",true)
 const test = state.loadstring(`
 local owner=string.rep("p",16)
 local guard=string.rep("g",16)
-local interior,point,offset=12,12,0
+local function building(x,y,z)
+    return (x-100)^2+(y-200)^2<23^2 and 12 or 0
+end
+local interior,point,offset=12,building,0
 local guardInterior,blocked,roadOffset=nil,false,0
 local spawned,vehicles,added,removed=nil,0,0,0
 local function call(name,sig,x,y,z,v,h)
     if name=="INTERIOR::GET_INTERIOR_FROM_ENTITY" then return x==guard and guardInterior or interior end
     if name=="PED::GET_CLOSEST_PED" then return blocked end
-    if name=="INTERIOR::GET_INTERIOR_AT_COORDS" then return point end
+    if name=="INTERIOR::GET_INTERIOR_AT_COORDS" then return type(point)=="function" and point(x,y,z) or point end
     if name=="ENTITY::DOES_ENTITY_EXIST" or name:find("IS_MODEL_A_") or name:find("HAS_MODEL_LOADED") then return true end
     if name=="ENTITY::GET_ENTITY_COORDS" then return 100,200,30 end
     if name=="PATH::_FIND_CLOSEST_NAVMESH_POINT" then return x,y,z+offset end
@@ -34,7 +37,7 @@ local mods={
     world_nav={add_entity_blip=function(p,opts)added+=1;return added end,remove_blip=function(id)removed+=1 end},
 }
 local function require(k)return assert(mods[k],k)end
-${["location","markers","road","nearby","protection","equipment","order","actor","ai_policy","ai_runtime"].map(n=>fs.existsSync("scripts/lib/vcser_"+n+".luau")?"mods.vcser_"+n+"=(function()\n"+mod(n)+"\nend)()":"").join("\n")}
+${["location","markers","road","nearby","protection","equipment","order","actor","ai_policy","ai_runtime","arrival"].map(n=>fs.existsSync("scripts/lib/vcser_"+n+".luau")?"mods.vcser_"+n+"=(function()\n"+mod(n)+"\nend)()":"").join("\n")}
 local ai=(function() ${mod("bodyguard_ai")} end)()
 local backup=(function() ${mod("backup_ai")} end)()
 local function order()
@@ -45,7 +48,14 @@ local function order()
 end
 local c=order()
 assert(spawned and not spawned.snap_ground and c.actual_transport=="On foot","indoor car request")
-local b={owner=owner};backup.begin(b,{});assert(b.failure and not b.posts)
+local function distanceFromPlayer(p)return math.sqrt((p.x-100)^2+(p.y-200)^2) end
+assert(distanceFromPlayer(spawned)>=32 and building(spawned.x,spawned.y,spawned.z)==0,"indoor guard must start remotely outdoors")
+local b={owner=owner};backup.begin(b,{})
+assert(not b.failure and b.zone_interior==12 and #b.posts==4,"indoor backup")
+for _,p in ipairs(b.posts) do assert(building(p.x,p.y,p.z)==12 and math.abs(p.z-30)<=1.8) end
+spawned=nil;backup.dispatch(b,.5)
+assert(spawned and distanceFromPlayer(spawned)>=32 and building(spawned.x,spawned.y,spawned.z)==0,"backup must approach from street")
+added,removed=0,0
 local loc=mods.vcser_location
 assert(loc.together(owner,guard,{z=30},{z=30}))
 assert(not loc.together(owner,guard,{z=30},{z=33}))
@@ -53,9 +63,9 @@ guardInterior=13;assert(not loc.together(owner,guard,{z=30},{z=30}));guardInteri
 blocked=true;c=order();assert(c.failure and not spawned);blocked=false
 interior=nil;c=order();assert(c.failure and not spawned);interior=12
 point=13;c=order();assert(c.failure and not spawned,"different interior")
-point=12;offset=3;c=order();assert(c.failure and not spawned,"wrong floor")
+point=12;offset=3;c=order();assert(c.failure and not spawned,"no outdoor approach")
 offset=0;interior=0;point=0;c=order();assert(c.ai=="stream_vehicle")
-interior=12;point=12;ai.dispatch(c,.3);assert(spawned and vehicles==0,"entered while loading")
+interior=12;point=building;ai.dispatch(c,.3);assert(spawned and distanceFromPlayer(spawned)>=32 and vehicles==0,"entered while loading")
 interior=0;point=0;c=order();ai.dispatch(c,.3);assert(vehicles==1,"outdoor vehicle")
 roadOffset=6;c=order();assert(spawned and c.actual_transport=="On foot","road on bridge")
 assert(spawned.block_non_temp_events,"guard must ignore ambient provocations")
@@ -549,6 +559,7 @@ local ready=false
 local fail=false
 local guardDead=false
 local pluginOnline=true
+local customerInterior=0
 local function noOp() end
 local vise={
     native={available=function()return true end,handle_valid=function()return true end,
@@ -597,7 +608,7 @@ modules.vcser_display={frame=function()return true end,close=noOp}
 modules.vcser_phone_input={capture=noOp,is_capturing=function()return false end,handle=noOp,released=function()return true end}
 modules.world_nav={tick=noOp}
 modules.vcser_markers={sync=noOp,clear=noOp}
-modules.vcser_location={of=function()return 0 end}
+modules.vcser_location={of=function()return customerInterior end}
 modules.vcser_nearby={begin_tick=noOp}
 local function dispatch(c)
     if fail then return false,"Requested equipment unavailable" end
@@ -655,6 +666,7 @@ select("Pay by bank")
 ready=true;frame();frame()
 assert(#debits==1 and debits[1]==-600 and ctxGuard.remaining==1199.5 and ctxGuard.paid_amount==600)
 select("Services")
+customerInterior=12
 select("Backup");change("Duration",3);change("Patrol radius",3)
 assert(row("Pay by bank").detail=="$2400")
 ready=false;select("Pay by bank")
