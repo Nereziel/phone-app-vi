@@ -1,0 +1,21 @@
+name: Offline service tests
+on:
+  push:
+    paths:
+      - 'scripts/**'
+      - 'tests/**'
+      - '.github/workflows/offline-tests.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  services:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-save --package-lock=false --ignore-scripts luau-web@1.5.1
+      - run: node tests/services.mjs
