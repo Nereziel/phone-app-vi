@@ -2,7 +2,7 @@
 
 ![Vice Services app icon](scripts/icons/vice_services.png)
 
-Vice Services 1.0 is a hybrid VISE phone app and required native Windows x64 ASI. It provides personal protection, fixed-zone security, chauffeur and medical callouts.
+Vice Services 1.0.1 is a hybrid VISE phone app and required native Windows x64 ASI. It provides personal protection, fixed-zone security, chauffeur and medical callouts.
 
 ## Installation
 
@@ -41,9 +41,9 @@ The design draws on [Kerosene](https://github.com/ACDevkit/Kerosene/blob/HEAD/sr
 ## Location and map
 
 - A yellow blip follows the bodyguard. Smaller white blips follow individual backup members. Set CONFIG.show_guard_blips to false to hide personnel while keeping the patrol radius. Blips use world_nav and are removed on death, cancellation or service cleanup.
-- Indoors, only walking is offered. Dispatch checks the interior again before vehicle creation. It probes walkable points roughly 7 m and then 4 m away, rejects occupied points and other interiors, and limits the height difference to 1.5 m. No suitable point means no charge. Walking activation requires matching interiors and a height difference of at most 1.8 m. These checks cannot guarantee a path through closed doors.
+- Indoors, Bodyguard walks from an outdoor roadside staging point 32–65 m away horizontally (preferred rings 45 and 55 m). If the customer enters a building before a vehicle is created, dispatch switches to the same outdoor approach. No close indoor spawn or teleport is used. Arrival requires matching interior IDs and a height difference of at most 1.8 m. The actual engine route through doors and stairs must be reachable; otherwise the order times out without payment.
 - Outdoors, vehicle arrivals require a road node within 22 m and 4 m vertically. Otherwise the guard walks. A vehicle already requested from the game cannot be recalled.
-- Backup patrols require an outdoor zone, including when moving the zone. If the interior query fails, new orders are unavailable.
+- Backup accepts indoor and outdoor zones, including explicit relocation. Indoor posts are compact and separated, within the selected interior and floor; guards and threats in other interiors or on another floor are excluded. Both services prefer roadside pedestrian navmesh points and reject occupied ones. Only outdoor orders can fall back to a distant non-road pedestrian point. If interior identification, safe staging or four patrol posts fail, the order ends without payment.
 
 ## Automatic arrival
 
@@ -54,7 +54,7 @@ The design draws on [Kerosene](https://github.com/ACDevkit/Kerosene/blob/HEAD/sr
 | Scooter | 10% | Boomazoom mobility scooter |
 | On foot | Fallback or manual | Private security bodyguard |
 
-The dispatcher chooses the category and a random starting model from its pool automatically. The phone no longer asks for an arrival vehicle. Vehicle models are checked through VISE. A road node is chosen away from the customer; if no usable vehicle/road is found, the dispatcher attempts a pedestrian arrival. Arrival can be cancelled before payment. The app displays the selected model and current AI state.
+The dispatcher chooses the category and a random starting model from its pool automatically. The phone no longer asks for an arrival vehicle. Vehicle models are checked through VISE. Bodyguard vehicle staging is 32–37 m from the customer to stay within the bounded nearby-vehicle snapshot area. Pedestrian staging is 32–65 m horizontally, preferentially roadside, with no near-player fallback. If no usable vehicle/road is found, the dispatcher attempts a distant pedestrian arrival. No camera-visibility guarantee is made. Arrival can be cancelled before payment. The app displays the selected model and current AI state.
 
 ## Orders and pricing
 
@@ -84,18 +84,18 @@ Each order randomly starts from a curated roster of eight private-security and s
 - **Wait here** records the guard's current post (or the position where the guard can safely leave a vehicle). The guard defends locally and returns to the post after combat; leaving the area does not automatically end a held order. **Follow me** clears the post and resumes escort.
 - Armed bodyguard orders wait for confirmed weapon ownership before activation and bank debit. Failed equipment or alliance checks terminate the order without initiating a charge. An already boarded guard can activate even if the customer's vehicle starts moving.
 - NPC spawn points are checked against nearby pedestrians, outdoor/interior status and navigable coordinates. Backup probes multiple rings and alternate spawn positions, and retries occupied positions before failing.
-- Backup clears changed or out-of-zone combat assignments, returns members from interiors, and withdraws critically injured members toward their posts. It does not follow the customer outside its zone. One confirmed-death replacement is included per paid team; no automatic healing or invulnerability to enemy damage.
+- Backup clears changed or out-of-zone combat assignments, returns members to the assigned interior/floor or outdoor zone, and withdraws injured members toward their posts. It does not follow the customer outside its zone. One confirmed-death replacement is included per paid team; no automatic healing or invulnerability to enemy damage.
 - New dispatches are serialized to reduce native create-queue contention; active services still run concurrently. Faction settings are read back; repeated alignment failures stop the affected service. Law behavior is set once per member; restoration of all engine-side flags is not verified.
 
 ## Backup - area security
 
-Select **Backup** in the phone app, choose a duration and patrol radius (40, 60 or 90 m), and confirm. Default cost: $800 for 10 minutes. A team of four NPCs from the curated security roster is deployed at separated pedestrian positions in a fixed zone centred on the customer's location when the order is submitted. The app attempts to mark the radius on the map. This version deploys the team on foot; it does not dispatch a shared vehicle.
+Select **Backup** in the phone app, choose a duration and patrol radius (40, 60 or 90 m), and confirm. Default cost: $800 for 10 minutes. A team of four NPCs from the curated security roster spawns at separated outdoor staging points and walks to its assigned posts. The fixed zone is centred on the customer's location when the order is submitted, including its interior and floor. All four members must reach their posts and confirm equipment before the bank debit and countdown. Indoor posts use compact patrol loops rather than outdoor sector distances. The app attempts to mark the radius on the map. Backup currently arrives on foot, not in a shared vehicle; its replacement uses the same approach.
 
 - The team patrols its assigned posts and engages confirmed attackers of the customer (while inside the zone) or team members, rather than neutral NPCs.
 - If a guard or target leaves the boundary, the AI clears its combat task and issues a return-to-zone task. The engine can still temporarily carry NPCs across the boundary.
-- The zone does not track the player. **Move zone here** explicitly relocates the centre to a nearby player position (within twice the current radius), if suitable posts exist.
+- The zone does not track the player or follow them between interiors. **Move zone here** explicitly relocates the centre and interior to a nearby player position (within twice the current radius), if suitable posts exist.
 - **Withdraw team** ends the service. One confirmed-death member replacement is included; no automatic refunds after activation.
-- The team is charged only when all four members are present in the zone and their equipment is confirmed (when armed is enabled). Cancelled or failed deployments are not charged.
+- The team is charged only when all four members have reached their assigned posts (within 4 m and on the correct floor) and their profiles and equipment are confirmed. Cancelled or failed deployments are not charged.
 - The chauffeur, bodyguard and one backup team can run simultaneously. Open any active service from the home menu to manage it independently.
 
 Controls: arrow keys or D-pad to select; left/right to change duration, equipment or service options; Enter/A to confirm; Backspace/B to return. The app keeps orders running when the phone is closed.

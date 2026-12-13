@@ -34,7 +34,7 @@ local mods={
     npc_director={Director={new=function()return cast end},resolve_model_hash=function()return "model" end},
     vcser_vehicle_spawn={available=function()return true end,clear_at=function()return true end,
         snapshot=function()return {center={x=100,y=200,z=30}} end},
-    world_nav={add_entity_blip=function(p,opts)added+=1;return added end,remove_blip=function(id)removed+=1 end},
+    world_nav={add_entity_blip=function(p,opts)added+=1;return added end,add_radius_blip=function()added+=1;return added end,remove_blip=function(id)removed+=1 end},
 }
 local function require(k)return assert(mods[k],k)end
 ${["location","markers","road","nearby","protection","equipment","order","actor","ai_policy","ai_runtime","arrival"].map(n=>fs.existsSync("scripts/lib/vcser_"+n+".luau")?"mods.vcser_"+n+"=(function()\n"+mod(n)+"\nend)()":"").join("\n")}
@@ -263,6 +263,14 @@ local fourTeam={owner=owner,cast=cast,center=center,radius=40,scan_timer=0,
     members={patrolMember(squad),patrolMember(second),patrolMember(string.rep("j",16)),patrolMember(string.rep("k",16))}}
 backup.tick(fourTeam,.7)
 assert(fourTeam.team_fighting==2 and fourTeam.team_patrolling==2,"two responders, two patrol members")
+local indoorZone={center=center,radius=40,zone_interior=12,owner=owner,members={}}
+interior=12
+assert(mods.vcser_protection.within(indoorZone,attacker),"same-interior attacker eligible")
+interior=0
+assert(not mods.vcser_protection.within(indoorZone,attacker),"outdoor threat excluded from indoor zone")
+assert(not loc.in_zone(indoorZone,{x=100,y=200,z=34},12,0),"other floor excluded")
+assert(not loc.in_zone(indoorZone,center,13,0),"other interior excluded")
+assert(not loc.in_zone(indoorZone,center,nil,0),"unknown interior excluded")
 attitude=3
 vise.native.call=call
 local m=mods.vcser_markers
