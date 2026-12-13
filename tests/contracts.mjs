@@ -45,3 +45,44 @@ assert(Policy.injured(actor,.5))
 assert(not Policy.injured(actor,.55))
 assert(not Policy.injured(actor,.5))
 `)
+
+await run("Native bridge correlation",`
+local Bridge=(function()
+${mod("native_bridge")}
+end)()
+local callbacks={}
+local sent={}
+local events={
+    on=function(name,fn)callbacks[name]=fn;return name end,
+    off=function(name)callbacks[name]=nil end,
+    emit=function(name,payload)table.insert(sent,{name,payload})end
+}
+local b=Bridge.new(events,"1234abcd")
+b:tick(.1)
+assert(not b:ready(),"no plugin response")
+callbacks["vcser:hello_reply"]("1|deadbeef|ok")
+assert(not b:ready(),"stale session")
+callbacks["vcser:hello_reply"]("1|1234abcd|ok")
+assert(b:ready())
+local p=string.rep(string.char(1),16)
+local id=assert(b:prepare(p,"0x1234567890ABCDEF",200,100,"professional"))
+assert(sent[#sent][1]=="vcser:profile")
+assert(sent[#sent][2]=="1|1234abcd|1|01010101010101010101010101010101|1234567890abcdef|200|100|professional")
+assert(b:poll(id)==nil)
+callbacks["vcser:profile_reply"]("1|deadbeef|1|ok|300|150|1")
+assert(b:poll(id)==nil)
+callbacks["vcser:profile_reply"]("1|1234abcd|1|ok|300|150|1")
+local ok,r=b:poll(id)
+assert(ok and r.max==300 and r.hp==150 and r.armor)
+callbacks["vcser:profile_reply"]("1|1234abcd|1|ok|300|150|1")
+assert(not b:poll(id),"duplicate reply must not resurrect request")
+local nextId=assert(b:prepare(p,"0x1234567890ABCDEF",200,100,"standard"))
+b:tick(2.1)
+local success,why=b:poll(nextId)
+assert(success==false and why=="Native profile timeout")
+assert(sent[#sent][1]=="vcser:cancel")
+b:tick(3)
+assert(not b:ready())
+b:close()
+assert(not next(callbacks))
+`)
