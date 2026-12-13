@@ -18,6 +18,7 @@ local CONFIG = {
     duration = 600, -- seconds of active script time
     armed = true, -- keep suitable personal weapons or request standard loadout
     armour_chance = 0.6, -- chance to supplement existing supported armour zones
+    bodyguard_vehicle_arrival = true, -- false: pedestrian arrival only
     bodyguard_trace = true, -- temporary dispatch diagnostics in vise.log
     bodyguard_diagnostic = false, -- true: free on-foot spawn/follow test only
     backup_price = 2500,

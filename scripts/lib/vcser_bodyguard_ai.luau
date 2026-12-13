@@ -49,6 +49,8 @@ local personal_weapons = {
 local ZERO = "0x0000000000000000"
 local ZERO_HANDLE = string.rep("\0",16)
 local tracing = false
+-- Quarantine vehicle lookup failures for this VM; never retry a faulting query.
+local vehicle_lookup_failed = false
 local traced = {
     ["STREAMING::IS_MODEL_A_PED"]=true,
     ["STREAMING::IS_MODEL_A_VEHICLE"]=true,
@@ -253,9 +255,27 @@ local function road(p)
     return r
 end
 local function nearest_vehicle(p,model,radius)
+    if vehicle_lookup_failed then return nil,false end
+    -- GET_CLOSEST_VEHICLE resolves its model through CModelInfo. A zero model
+    -- is not a verified wildcard; it can dereference a missing model record.
+    if type(model)~="string" or not string.match(model,"^0[xX]%x+$")
+        or #model~=18 or string.match(model,"^0[xX]0+$") then
+        trace("refusing invalid vehicle model filter")
+        return nil,false
+    end
+    if not p or read("STREAMING::IS_MODEL_A_VEHICLE","u64->b",model)~=true
+        or read("STREAMING::HAS_MODEL_LOADED","u64->b",model)~=true then
+        return nil,false
+    end
+    trace("vehicle lookup model="..model)
     local ok,h = call("VEHICLE::GET_CLOSEST_VEHICLE","v3,f32,u64,i32->h",
         p.x,p.y,p.z,radius,model,0)
-    if not ok or type(h) ~= "string" or #h ~= 16 then return nil,false end
+    if not ok then
+        vehicle_lookup_failed=true
+        vise.log("Vice Services: vehicle lookup failed; disabling vehicle arrivals until reload")
+        return nil,false
+    end
+    if type(h)~="string" or #h~=16 then return nil,false end
     if not valid(h) then return nil,true end
     if exists(h) then return h,true end
     return nil,false
@@ -263,17 +283,16 @@ end
 local function choose_spawn(owner,model)
     local p=pos(owner)
     if not p then return nil end
-    -- Choose a road node away from the customer; avoid occupied spawn points.
+    -- Screen for pre-existing vehicles of this exact model, not an unsafe
+    -- wildcard. The engine's create queue also receives its placement radius.
     local start=math.random(0,7)
     for i=0,7 do
         local a=((start+i)%8)*math.pi/4
         local q=road({x=p.x+45*math.cos(a),y=p.y+45*math.sin(a),z=p.z})
         if q and distance(q,p)>=25 and distance(q,p)<=75 and math.abs(q.z-p.z)<8 then
             local near,ok=nearest_vehicle(q,model,12)
-            if ok and not near then
-                local occupied,checked=nearest_vehicle(q,ZERO,7)
-                if checked and not occupied then return q end
-            end
+            if not ok then return nil end
+            if not near then return q end
         end
     end
 end
@@ -320,26 +339,23 @@ end
 local function start_ride(ctx,transport)
     local category=vehicles[transport]
     if not category then on_foot(ctx); return end
-    -- Randomize model selection without retrying the same unavailable model.
+    if vehicle_lookup_failed then on_foot(ctx,"Vehicle lookup unavailable; walking"); return end
+    -- Stream a validated model before making any vehicle lookup.
     local start=math.random(1,#category.models)
     for i=0,#category.models-1 do
         local model=category.models[(start+i-1)%#category.models+1]
         if read("STREAMING::IS_MODEL_A_VEHICLE","u64->b",model.key)==true then
-            local spawn=choose_spawn(ctx.owner,model.key)
-            if spawn then
-                ctx.spawn=spawn
+            if call("STREAMING::REQUEST_MODEL","u64->",model.key) then
                 ctx.spec={model=model.key,speed=category.speed,label=category.label}
                 ctx.actual_transport=transport
                 ctx.vehicle_name=model.name
-                if call("STREAMING::REQUEST_MODEL","u64->",model.key) then
-                    ctx.loading=model.key
-                    state(ctx,"stream_vehicle","Preparing "..category.label)
-                    return
-                end
+                ctx.loading=model.key
+                state(ctx,"stream_vehicle","Preparing "..category.label)
+                return
             end
         end
     end
-    on_foot(ctx,"No suitable vehicle or road; walking")
+    on_foot(ctx,"No suitable vehicle; walking")
 end
 
 function AI.begin(ctx,config)
@@ -361,6 +377,9 @@ function AI.begin(ctx,config)
     if not ctx.model then ctx.failure="No available bodyguard model"; return end
     trace("selected NPC model "..ctx.model)
     if ctx.diagnostic then on_foot(ctx,"Diagnostic: walking"); return end
+    if config.bodyguard_vehicle_arrival==false then
+        on_foot(ctx,"Vehicle arrivals disabled; walking"); return
+    end
     local transport=ctx.transport or "Auto"
     if transport=="Auto" then
         local r=math.random(1,100)
@@ -417,9 +436,11 @@ function AI.dispatch(ctx,dt)
     if ctx.ai=="stream_vehicle" then
         if ctx.phase_time>12 then on_foot(ctx,"Vehicle load failed; walking")
         elseif read("STREAMING::HAS_MODEL_LOADED","u64->b",ctx.loading)==true then
-            local s=ctx.spawn
+            local s=ctx.spawn or choose_spawn(ctx.owner,ctx.loading)
+            if not s then on_foot(ctx,"No suitable road; walking"); return false end
+            ctx.spawn=s
             local near,ok=nearest_vehicle(s,ctx.loading,12)
-            if not ok or near then on_foot(ctx,"Road occupied; walking"); return false end
+            if not ok or near then on_foot(ctx,"Vehicle lookup unavailable or road occupied; walking"); return false end
             local result=read("VISE::_CREATE_VEHICLE","u64,v3,f32->i32",
                 ctx.loading,s.x,s.y,s.z,s.heading)
             if result==1 then state(ctx,"wait_vehicle","Waiting for vehicle")
@@ -427,7 +448,12 @@ function AI.dispatch(ctx,dt)
         end
     elseif ctx.ai=="wait_vehicle" then
         local candidate,ok=nearest_vehicle(ctx.spawn,ctx.spec.model,8)
-        if ok and candidate and distance(pos(candidate),ctx.spawn)<8 and
+        if not ok then
+            if ctx.cancelled then return false,"Order cancelled" end
+            on_foot(ctx,"Vehicle lookup unavailable; walking")
+            return false
+        end
+        if candidate and distance(pos(candidate),ctx.spawn)<8 and
             string.lower(tostring(read("ENTITY::GET_ENTITY_MODEL","h->u64",candidate)))==string.lower(ctx.spec.model) and empty_driver(candidate) then
             -- Creation returns no handle. Match model and position only after a clear precheck.
             ctx.ride=candidate
