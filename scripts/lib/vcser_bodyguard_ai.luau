@@ -165,6 +165,7 @@ local function setup_equipment(ctx)
         ctx.loadout_name=accepted and "Standard loadout" or "Loadout unavailable"
     end
     ctx.weapon_name="Checking..."
+    ctx.equipment_age=0
     ctx.gear_elapsed=0
     ctx.gear_poll=0
     ctx.gear_pending=true
@@ -191,6 +192,7 @@ local function setup_equipment(ctx)
 end
 
 local function update_equipment(ctx,dt)
+    if ctx.equipment_age~=nil then ctx.equipment_age+=dt end
     if not ctx.gear_pending or not alive(ctx.ped) then return end
     ctx.gear_elapsed=ctx.gear_elapsed+dt
     ctx.gear_poll=ctx.gear_poll+dt
@@ -238,7 +240,10 @@ local function equipment_ready(ctx)
         return false
     end
     if ctx.gear and ctx.gear.armor then
-        if not Gear.armor_ready(ctx.ped) then return false,"Requested body armor unavailable" end
+        if not Gear.armor_ready(ctx.ped) then
+            if (ctx.equipment_age or 0)<2 then ctx.ai_status="Confirming armor"; return false end
+            return false,"Requested body armor unavailable"
+        end
         read_armour(ctx)
     end
     return true
@@ -878,7 +883,8 @@ function AI.tick(ctx,dt)
             vise.log("Vice Services bodyguard: defending "..(rank==2 and "self" or "customer"))
         end
         next_task(ctx,"protect","Defending you",function()
-            if ctx.rifle_key and Gear.rifle(ctx.ped)==ctx.rifle_key then
+            if changed and ctx.rifle_key and Gear.rifle(ctx.ped)==ctx.rifle_key
+                and read("WEAPON::_GET_PED_CURRENT_HELD_WEAPON","h->u32",ctx.ped)~=ctx.rifle_key then
                 call("WEAPON::SET_CURRENT_PED_WEAPON","h,u32,b,i32,b,b,i32->",ctx.ped,ctx.rifle_key,true,0,false,false,0)
             end
             return Protection.engage(ctx,ctx.ped,t)

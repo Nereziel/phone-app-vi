@@ -477,3 +477,168 @@ local prev=calls;assert(not near.copy(owner,"ped") and calls==prev,"fault quaran
 return "Snapshot regression OK"
 `,"snapshots",true)
 console.log(await snapshots())
+
+// Quotes and premium gear use the real modules; all native results are simulated.
+const pricing = state.loadstring(`
+local Order=(function()
+${mod("order")}
+end)()
+local service={id="bodyguard",price=500,duration=600,flex_time=true,armor_fee=300,rifle_fee=500}
+local q=assert(Order.quote(service,1,1,1))
+assert(q.price==500 and q.duration==600 and q.transport=="Auto")
+local q2=assert(Order.quote(service,2,2,1))
+assert(q2.price==1300 and q2.duration==1200 and q2.gear.armor and not q2.gear.rifle)
+local q3=assert(Order.quote(service,3,4,1))
+assert(q3.price==2300 and q3.duration==1800 and q3.gear.rifle and q3.gear.armor)
+assert(q.price==500 and not q.gear.armor and service.price==500,"quotes must be independent")
+assert(not Order.quote(service,0,1,1))
+assert(not Order.quote(service,1,5,1))
+service.armor_fee=-5;assert(not Order.quote(service,1,2,1));service.armor_fee=300
+local backup={id="backup",price=2500,duration=600,flex_time=true,transports={"40 m","60 m","90 m"}}
+local b=assert(Order.quote(backup,3,1,3))
+assert(b.price==7500 and b.duration==1800 and b.transport=="90 m" and not b.gear)
+assert(not Order.quote(backup,3,1,4))
+local car={id="chauffeur",price=350,duration=1200,flex_time=true,transports={"Normal"}}
+assert(Order.quote(car,1,1,1).price==175 and Order.quote(car,2,1,1).price==350)
+local med=assert(Order.quote({id="medical",price=250,oneShot=true},3,4,1))
+assert(med.price==250 and not med.duration and not med.gear)
+local ped=string.rep("g",16)
+local owned={}
+local cap={ [0]=0, [1]=100, [2]=20, [3]=0,[4]=0,[5]=0 }
+local armor={ [0]=0,[1]=0,[2]=20,[3]=0,[4]=0,[5]=0 }
+local writes=0
+local ignore=false
+local vise={native={call=function(n,s,a,b,c,d)
+    if n=="WEAPON::IS_WEAPON_VALID" then return true end
+    if n=="WEAPON::HAS_PED_GOT_WEAPON" then return owned[b]==true end
+    if n=="PED::_GET_PED_MAX_ARMOUR_ON_BODY_PART" then return cap[b] end
+    if n=="PED::_GET_PED_ARMOUR_ON_BODY_PART" then return armor[b] end
+    if n=="PED::_FORCE_SET_PED_ARMOUR_ON_BODY_PART" then
+        writes+=1
+        assert(b<=cap[c] and b>=armor[c],"armor only within capacity")
+        if not ignore then armor[c]=b end
+    end
+end}}
+local Gear=(function()
+${mod("equipment")}
+end)()
+owned[0x5875B5DC]=true
+assert(not Gear.rifle(ped),"pistol is not a rifle")
+owned[0x298D4E30]=true
+local key,name=Gear.rifle(ped)
+assert(key==0x298D4E30 and name=="Duke 556")
+assert(not Gear.armor_ready(ped))
+Gear.apply_armor(ped)
+assert(writes==1 and armor[1]==90 and armor[2]==20 and Gear.armor_ready(ped))
+armor[1]=0;ignore=true
+Gear.apply_armor(ped);assert(not Gear.armor_ready(ped),"ignored setter is not success")
+for i=0,5 do cap[i]=0;armor[i]=0 end
+assert(not Gear.armor_ready(ped),"zero capacity cannot satisfy premium")
+return "Quote and premium gear checks OK"
+`,"pricing",true)
+console.log(await pricing())
+
+// Run the actual phone order flow with fake services and the real bank adapter.
+const checkout = state.loadstring(`
+local owner=string.rep("p",16)
+local funds=10000
+local debits={}
+local tick,phone,ctxGuard,ctxBackup
+local opening=true
+local ready=false
+local fail=false
+local function noOp() end
+local vise={
+    native={available=function()return true end,handle_valid=function()return true end,
+        call=function(n,s,a,b)
+            if n=="PLAYER::PLAYER_PED_ID" then return owner end
+            if n=="ENTITY::DOES_ENTITY_EXIST" then return true end
+            if n=="PED::IS_PED_DEAD_OR_DYING" then return false end
+            if n=="VISE::_ADD_CASH" then
+                assert(a==0x545AA73A,"bank only")
+                if b~=0 then table.insert(debits,b); funds+=b end
+                return funds
+            end
+        end},
+    gameui={available=function()return true end,picture_load=function()return "icon" end,
+        phone={is_open=function()return true end,app_add=function()return 1 end,
+            app_poll=function()
+                if opening then opening=false; return 1 end
+            end,app_remove=noOp}},
+    on_tick=function(f)tick=f end,on_unload=noOp,log=noOp
+}
+local modules={}
+local function require(k)return assert(modules[k],k)end
+modules.vcser_order=(function()
+${mod("order")}
+end)()
+modules.vcser_payments=(function()
+${mod("payments")}
+end)()
+modules.phone_app={create_app=function(opts)
+    phone={installed=true,visible=false,set_rows=function(self,rows)self.rows=rows end}
+    return phone
+end}
+modules.vcser_display={frame=function()return true end,close=noOp}
+modules.vcser_phone_input={capture=noOp,is_capturing=function()return false end,handle=noOp,released=function()return true end}
+modules.world_nav={tick=noOp}
+modules.vcser_markers={sync=noOp,clear=noOp}
+modules.vcser_location={of=function()return 0 end}
+local function dispatch(c)
+    if fail then return false,"Requested equipment unavailable" end
+    return ready
+end
+modules.vcser_bodyguard_ai={begin=function(c)ctxGuard=c;c.mode="follow" end,dispatch=dispatch,tick=noOp,stop=noOp,cancel=function(c)c.cancelled=true end,set_mode=noOp}
+modules.vcser_backup_ai={radii={"40 m","60 m","90 m"},begin=function(c)ctxBackup=c end,dispatch=dispatch,tick=noOp,stop=noOp,cancel=noOp,relocate=noOp}
+modules.vcser_chauffeur={styles={"Normal","Fast"},begin=noOp,dispatch=dispatch,tick=noOp,stop=noOp,cancel=noOp,command=noOp}
+modules.vcser_medical={begin=noOp,dispatch=dispatch,tick=noOp,stop=noOp,cancel=noOp}
+;(function()
+${read("scripts/vice_services.luau")}
+end)()
+local function frame()tick(.5)end
+local function row(label)
+    for _,r in ipairs(phone.rows or {}) do if r.label==label then return r end end
+end
+local function select(label)
+    assert(row(label),label).on_select()
+    frame()
+end
+local function change(label,i)
+    assert(row(label),label).on_change(i)
+    frame()
+end
+frame()
+assert(row("Bodyguard").detail=="From $500")
+assert(row("Chauffeur").detail=="From $175")
+select("Bodyguard")
+assert(not row("Arrival"),"no transport selection")
+assert(row("Duration").value==1 and row("Equipment").value==1)
+assert(row("Pay by bank").detail=="$500")
+change("Duration",3);change("Equipment",4)
+assert(row("Pay by bank").detail=="$2300")
+funds=2000;frame();frame()
+assert(not row("Pay by bank") and row("Total: $2300") and row("Insufficient bank funds"))
+funds=10000;frame();frame()
+select("Pay by bank")
+assert(ctxGuard.price==2300 and ctxGuard.remaining==1800 and ctxGuard.transport=="Auto" and ctxGuard.gear.rifle)
+assert(#debits==0 and funds==10000,"no charge during dispatch")
+fail=true;frame();fail=false
+assert(#debits==0 and funds==10000,"failed equipment must not charge")
+select("Bodyguard")
+assert(row("Equipment").value==1 and row("Duration").value==1)
+change("Duration",2);change("Equipment",2)
+assert(row("Pay by bank").detail=="$1300")
+select("Pay by bank")
+ready=true;frame();frame()
+assert(#debits==1 and debits[1]==-1300 and ctxGuard.remaining==1199.5 and ctxGuard.paid_amount==1300)
+select("Services")
+select("Backup");change("Duration",3);change("Patrol radius",3)
+assert(row("Pay by bank").detail=="$7500")
+ready=false;select("Pay by bank")
+assert(ctxBackup.price==7500 and ctxBackup.remaining==1800 and ctxBackup.transport=="90 m")
+ready=true;frame();frame()
+assert(#debits==2 and debits[2]==-7500 and funds==1200 and ctxBackup.paid_amount==7500)
+assert(ctxGuard.state=="active" and ctxBackup.state=="active")
+return "Phone checkout and bank checks OK"
+`,"checkout",true)
+console.log(await checkout())

@@ -241,8 +241,8 @@ local function rebuild()
     local order = focus_id and orders[focus_id] or nil
     local rows = {
         { kind = "info", label = "Bank: " .. (balance and ("$" .. tostring(balance)) or "unavailable") },
-        { kind = "info", label = status },
     }
+    if page~="confirm" then table.insert(rows,{kind="info",label=status}) end
     if page == "confirm" and selected_service and not orders[selected_service.id] then
         local service = selected_service
         table.insert(rows, {kind="header",label=service.label})
@@ -272,7 +272,7 @@ local function rebuild()
                 if quote and quote.gear and quote.gear.rifle then
                     table.insert(rows,{kind="info",label="* Rifle subject to availability"})
                 end
-                table.insert(rows,{kind="info",label=outside and "Arrival: automatic" or "Indoor arrival: on foot"})
+                if not outside then table.insert(rows,{kind="info",label="Indoor arrival: on foot"}) end
             elseif service.transports then
                 table.insert(rows,{kind="choice",label=service.options_label or "Options",choices=service.transports,
                     value=transport_index,on_change=function(v) transport_index=v; dirty=true end})
@@ -285,11 +285,12 @@ local function rebuild()
             end
         end
         if available and quote then
-            table.insert(rows,{kind="info",label=diagnostic and "No payment" or "Charged on successful service"})
+            table.insert(rows,{kind="info",label=diagnostic and "No payment" or "Charged when ready"})
             if not diagnostic and balance~=nil and balance<quote.price then
+                table.insert(rows,{kind="info",label="Total: $"..quote.price})
                 table.insert(rows,{kind="info",label="Insufficient bank funds"})
             else
-                table.insert(rows,action(diagnostic and "Run diagnostic" or "Order / Pay by bank",
+                table.insert(rows,action(diagnostic and "Run diagnostic" or "Pay by bank",
                     diagnostic and "Free" or "$"..quote.price,function()
                         pending_action={kind="hire",service=service,term=term_index,gear=gear_index,option=transport_index}
                         page="home";selected_service=nil;dirty=true
@@ -383,7 +384,10 @@ local function rebuild()
         for _, service in ipairs(services) do
             local s = service
             local active = orders[s.id]
-            table.insert(rows, action(s.label, active and (active.state == "active" and "Active" or "Dispatching") or (s.id=="bodyguard" and CONFIG.bodyguard_diagnostic and "Test" or "$" .. s.price), function()
+            local base=Order.quote(s,1,1,s.options_default or 1)
+            local listed=base and ((s.flex_time and "From $" or "$")..base.price) or "Unavailable"
+            if s.id=="bodyguard" and CONFIG.bodyguard_diagnostic then listed="Test" end
+            table.insert(rows, action(s.label, active and (active.state == "active" and "Active" or "Dispatching") or listed, function()
                 if orders[s.id] then
                     focus_id = s.id; page = "detail"
                 else
@@ -394,7 +398,7 @@ local function rebuild()
             end))
         end
     end
-    table.insert(rows, action("Close app", nil, function() app.visible = false end))
+    if page=="home" then table.insert(rows, action("Close app", nil, function() app.visible = false end)) end
     if page ~= last_page then app.selected = 0; last_page = page end
     app:set_rows(rows)
     dirty = false

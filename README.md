@@ -139,7 +139,7 @@ For an isolated test, set `CONFIG.bodyguard_diagnostic = true` in `scripts/vice_
 
 ## Offline checks
 
-With Node.js and luau-web installed, run `node tests/services.mjs` from the repository root. Tests use simulated native responses, including fixed hold-post recovery, equipment readiness, injured patrol members, responder limits, regroup hysteresis, managed-array parsing, invalid handles, saturated lists and ambiguous vehicle matches. Verify interior IDs, spawn heights, blip visibility and cleanup in game.
+With Node.js and luau-web installed, run `node tests/services.mjs` from the repository root. Tests also exercise exact order quotes, premium equipment validation, menu option changes, insufficient funds, failed equipment without debit, and concurrent paid orders. Tests use simulated native responses, including fixed hold-post recovery, equipment readiness, injured patrol members, responder limits, regroup hysteresis, managed-array parsing, invalid handles, saturated lists and ambiguous vehicle matches. Verify interior IDs, spawn heights, blip visibility and cleanup in game.
 
 ## Compatibility and limitations
 
