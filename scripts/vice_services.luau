@@ -1,15 +1,14 @@
--- Vice Services v0.1 | VISE Luau
+-- Vice Services v0.2 | VISE Luau
 -- Install: copy to <runner>/scripts/vice_services.luau.
 -- Requires the upstream phone_app, npc_director and world_nav modules.
 -- Set enable_overlay = true in vise.ini. Native gameplay is not needed to load.
 -- All native calls are made from the script tick (or cleanup during unload).
 local PhoneApp = require("phone_app")
-local NpcDirector = require("npc_director")
+local BodyguardAI = require("bodyguard_ai")
 
 local CONFIG = {
-    -- Example model from VISE's gameplay library documentation. Replace with
-    -- a known-good security model from your build if desired.
-    model = "a_m_y_skater_01",
+    -- Private security bodyguard from the VISE ped catalog.
+    model = "0x4C526F3BBA2D8444",
     price = 500,
     duration = 600, -- seconds of active script time
     wallet = 0x96F2DE61,
@@ -18,12 +17,6 @@ local CONFIG = {
     fallback_icon = "0x6FC7906F07CE87BA", -- known stock Settings asset
 }
 local APP_ID = "vice_services"
-local cast = NpcDirector.Director.new({
-    default_cleanup_mode = "delete",
-    auto_cleanup_on_unload = false,
-    prune_dead_on_tick = false,
-})
-
 local function native(name, sig, ...)
     return pcall(vise.native.call, name, sig, ...)
 end
@@ -46,142 +39,27 @@ local function player()
     return nil
 end
 
-local function coords(h)
-    local ok, x, y, z = native("ENTITY::GET_ENTITY_COORDS", "h,b->v3", h, true)
-    if ok and type(x) == "number" and type(y) == "number" and type(z) == "number" then
-        return x, y, z
-    end
-    return nil
-end
-
 local function wallet(delta)
     local ok, amount = native("VISE::_ADD_CASH", "u32,i64->i64", CONFIG.wallet, delta)
     if ok and type(amount) == "number" and amount >= 0 then return amount end
     return nil
 end
 
-local function follow(guard, owner)
-    -- ABI 1.0.2.1: 128-bit entity handles and packed v3.
-    return native("TASK::TASK_FOLLOW_TO_OFFSET_OF_ENTITY",
-        "h,h,v3,f32,i32,f32,b,b,b,b,b->",
-        guard, owner, 0.0, -2.0, 0.0, 2.0, -1, 2.0,
-        false, false, true, false, true)
-end
-
-local function join_group(guard, owner)
-    local ok, group = native("PED::GET_PED_GROUP_INDEX", "h->h", owner)
-    if not ok or type(group) ~= "string" or not vise.native.handle_valid(group) then return nil end
-    local joined = native("PED::SET_PED_AS_GROUP_MEMBER", "h,h->", guard, group)
-    if not joined then return nil end
-    local checked, member = native("PED::IS_PED_GROUP_MEMBER", "h,h,b->b", guard, group, false)
-    if checked and member then return group end
-    native("PED::REMOVE_PED_FROM_GROUP", "h->", guard)
-    return nil
-end
-
-local function hostile_to(ped, owner)
-    if not alive(ped) or ped == owner then return false end
-    local ok, fighting = native("PED::IS_PED_IN_COMBAT", "h,h->b", ped, owner)
-    if ok and fighting == true then return true end
-    local m, target = native("PED::GET_MELEE_TARGET_FOR_PED", "h->h", ped)
-    return m and target == owner
-end
-
--- Bounded, local scan using the same pointer-safe GET_CLOSEST_PED call
--- as upstream npc_director. It cannot discover every attacker.
-local scan_offsets = {{0,0},{6,0},{-6,0},{0,6},{0,-6}}
-local function find_threat(owner, guard)
-    local x,y,z = coords(owner)
-    if not x then return nil end
-    for _, offset in ipairs(scan_offsets) do
-        local out = buffer.create(16)
-        local ok, found = native("PED::GET_CLOSEST_PED", "v3,f32,b,b,buf,b,b,b,b->b",
-            x + offset[1], y + offset[2], z, 8.0,
-            true, true, out, false, false, false, false)
-        if ok and found == true then
-            local candidate = buffer.readstring(out, 0, 16)
-            if candidate ~= guard and candidate ~= owner and hostile_to(candidate, owner) then
-                return candidate
-            end
-        end
-    end
-    return nil
-end
-
--- Service interface: begin(ctx), tick(ctx, dt), stop(ctx).
--- Only one live order is supported. New services can reuse the payment/UI flow.
+-- Each service implements begin, dispatch, tick and stop; the app owns payment.
 local services = {}
 local bodyguard = {
     id = "bodyguard",
     label = "Bodyguard",
     price = CONFIG.price,
     duration = CONFIG.duration,
+    transports = BodyguardAI.transports,
+    begin = function(ctx) BodyguardAI.begin(ctx, CONFIG) end,
+    dispatch = BodyguardAI.dispatch,
+    tick = BodyguardAI.tick,
+    stop = BodyguardAI.stop,
+    cancel = BodyguardAI.cancel,
+    set_mode = BodyguardAI.set_mode,
 }
-
-function bodyguard.begin(ctx)
-    local x,y,z = coords(ctx.owner)
-    if not x then ctx.result = { error = "Player position unavailable" }; return end
-    cast:spawn_async({
-        model = CONFIG.model,
-        x = x + 3.0, y = y + 3.0, z = z,
-        heading = 0.0, snap_ground = true,
-        behavior = "none", block_non_temp_events = false,
-        tag = "vice_services_guard", timeout_ms = 15000,
-        search_radius = 4.0,
-    }, function(ped, err)
-        -- Do not mutate the director's pending list from inside its callback.
-        ctx.result = { ped = ped, error = err }
-    end)
-end
-
-function bodyguard.activate(ctx, ped)
-    if not alive(ped) or not alive(ctx.owner) then return false end
-    ctx.ped = ped
-    local ok, relation = native("PED::GET_PED_RELATIONSHIP_GROUP_HASH", "h->i32", ctx.owner)
-    if ok and type(relation) == "number" then
-        native("PED::SET_PED_RELATIONSHIP_GROUP_HASH", "h,u32->", ped, relation % 4294967296)
-    end
-    ctx.group = join_group(ped, ctx.owner)
-    if not ctx.group and not follow(ped, ctx.owner) then return false end
-    if CONFIG.armed then
-        NpcDirector.give_loadout(ped, NpcDirector.LOADOUTS.POLICE_OFFICER)
-    end
-    ctx.scan = 0
-    return true
-end
-
-function bodyguard.tick(ctx, dt)
-    if not alive(ctx.ped) then return "Bodyguard lost" end
-    ctx.scan = ctx.scan - dt
-    if ctx.scan > 0 then return nil end
-    ctx.scan = 1.0
-
-    -- Fight only a ped observed attacking the customer. Do not clear the world,
-    -- target nearby civilians blindly, or change global relationship tables.
-    if ctx.target and hostile_to(ctx.target, ctx.owner) then return nil end
-    local was_fighting = ctx.target ~= nil
-    ctx.target = find_threat(ctx.owner, ctx.ped)
-    if ctx.target then
-        if not NpcDirector.set_combat_target(ctx.ped, ctx.target) then
-            ctx.target = nil
-        end
-    elseif was_fighting or not ctx.group then
-        -- With no native group, reissue follow only if separated, or combat ended.
-        local x,y,z = coords(ctx.owner)
-        local gx,gy,gz = coords(ctx.ped)
-        if was_fighting or (x and gx and (x-gx)^2 + (y-gy)^2 + (z-gz)^2 > 36) then
-            follow(ctx.ped, ctx.owner)
-        end
-    end
-    return nil
-end
-
-function bodyguard.stop(ctx)
-    if ctx.ped and exists(ctx.ped) and ctx.group then
-        native("PED::REMOVE_PED_FROM_GROUP", "h->", ctx.ped)
-    end
-    cast:cleanup("delete")
-end
 
 table.insert(services, bodyguard)
 
@@ -190,6 +68,7 @@ local balance = nil
 local status = "Ready"
 local page = "home"
 local selected_service = nil
+local transport_index = 1
 local dirty = true
 local pending_action = nil
 local tile_id = nil
@@ -215,34 +94,31 @@ local function finish(message)
     notice(message)
 end
 
-local function request(service)
+local function request(service, transport)
     if order then notice("One service at a time"); return end
     local owner = player()
     local available = wallet(0)
     if not owner or available == nil then notice("Service unavailable"); return end
     if available < service.price then notice("Not enough cash"); return end
-    order = { service = service, owner = owner, state = "dispatch", remaining = service.duration }
+    order = { service = service, owner = owner, state = "dispatch", remaining = service.duration, transport = transport }
     notice("Dispatching...")
     local ok, err = pcall(service.begin, order)
     if not ok then finish("Dispatch failed"); vise.log(tostring(err)) end
 end
 
 local function advance(dt)
-    cast:tick(dt)
     if not order then return end
     local ctx = order
     if player() ~= ctx.owner then finish("Service ended: player changed"); return end
     if ctx.state == "dispatch" then
-        if not ctx.result then return end
-        local result = ctx.result
-        if not result.ped then
-            finish("Dispatch failed; no charge")
-            vise.log("Vice Services spawn: " .. tostring(result.error))
-            return
+        local ok, ready, err = pcall(ctx.service.dispatch, ctx, dt)
+        if not ok then
+            finish("Dispatch error; no charge"); vise.log(tostring(ready)); return
         end
-        local ok, ready = pcall(ctx.service.activate, ctx, result.ped)
-        if not ok or not ready then finish("Setup failed; no charge"); return end
-        -- Charge only after the spawned service has been configured successfully.
+        if err then finish(err .. "; no charge"); return end
+        if not ready then return end
+        if ctx.cancelled then finish("Order cancelled; no charge"); return end
+        -- Charge only after the bodyguard actually reaches the customer.
         local before = wallet(0)
         if before == nil or before < ctx.service.price then
             finish("Payment unavailable; no charge"); return
@@ -279,18 +155,35 @@ local function rebuild()
         local service = selected_service
         table.insert(rows, { kind = "header", label = "Confirm order" })
         table.insert(rows, { kind = "info", label = service.label .. " / " .. tostring(math.floor(service.duration / 60)) .. " min" })
+        if service.transports then
+            table.insert(rows, {kind = "choice", label = "Arrival", choices = service.transports,
+                value = transport_index, on_change = function(v) transport_index = v end})
+        end
         table.insert(rows, action("Confirm hire", "$" .. service.price, function()
-            pending_action = { kind = "hire", service = service }
+            pending_action = { kind = "hire", service = service,
+                transport = service.transports and service.transports[transport_index] or nil }
             page = "home"; selected_service = nil; dirty = true
         end))
         table.insert(rows, action("Back", nil, function() page = "home"; selected_service = nil; dirty = true end))
     elseif order then
         table.insert(rows, { kind = "header", label = "Current order" })
+        table.insert(rows, {kind = "info", label = order.ai_status or "Preparing service"})
+        if order.actual_transport then
+            table.insert(rows, {kind = "info", label = "Arrival: " .. order.actual_transport})
+        end
         if order.state == "dispatch" then
-            table.insert(rows, { kind = "info", label = "Awaiting arrival..." })
+            if not order.cancelled then
+                table.insert(rows, action("Cancel order", nil, function() pending_action = {kind = "cancel"} end))
+            end
         else
             local seconds = math.ceil(order.remaining)
             table.insert(rows, { kind = "info", label = string.format("Time left: %02d:%02d", math.floor(seconds / 60), seconds % 60) })
+            if order.service.set_mode then
+                local hold = order.mode == "hold"
+                table.insert(rows, action(hold and "Follow me" or "Wait here", nil, function()
+                    pending_action = {kind = "mode", mode = hold and "follow" or "hold"}
+                end))
+            end
             table.insert(rows, action("Dismiss", nil, function() pending_action = {kind = "dismiss"} end))
         end
     else
@@ -298,7 +191,7 @@ local function rebuild()
         for _, service in ipairs(services) do
             local s = service
             table.insert(rows, action(s.label, "$" .. s.price, function()
-                selected_service = s; page = "confirm"; dirty = true
+                selected_service = s; transport_index = 1; page = "confirm"; dirty = true
             end))
         end
     end
@@ -356,7 +249,11 @@ vise.on_tick(function(dt)
         advance(dt)
         if pending_action then
             local cmd = pending_action; pending_action = nil
-            if cmd.kind == "hire" then request(cmd.service)
+            if cmd.kind == "hire" then request(cmd.service, cmd.transport)
+            elseif cmd.kind == "cancel" and order and order.state == "dispatch" and order.service.cancel then
+                order.service.cancel(order); dirty = true
+            elseif cmd.kind == "mode" and order and order.state == "active" and order.service.set_mode then
+                order.service.set_mode(order,cmd.mode); dirty = true
             elseif cmd.kind == "dismiss" and order and order.state == "active" then finish(order.service.label .. " dismissed") end
         end
         refresh = refresh - dt
