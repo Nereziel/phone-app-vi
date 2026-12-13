@@ -1,6 +1,7 @@
 -- Vice Services: bodyguard dispatch and companion state machine.
 -- VISE 1.0.2.1, script-tick thread only. No raw memory or game-global changes.
 local NPC = require("npc_director")
+local VehicleSpawn = require("vcser_vehicle_spawn")
 
 local AI = {}
 AI.transports = {"Auto", "Car", "Motorcycle", "Scooter", "On foot"}
@@ -49,15 +50,12 @@ local personal_weapons = {
 local ZERO = "0x0000000000000000"
 local ZERO_HANDLE = string.rep("\0",16)
 local tracing = false
--- Quarantine vehicle lookup failures for this VM; never retry a faulting query.
-local vehicle_lookup_failed = false
 local traced = {
     ["STREAMING::IS_MODEL_A_PED"]=true,
     ["STREAMING::IS_MODEL_A_VEHICLE"]=true,
     ["STREAMING::REQUEST_MODEL"]=true,
     ["PATH::GET_CLOSEST_VEHICLE_NODE_WITH_HEADING"]=true,
     ["PATH::_FIND_CLOSEST_NAVMESH_POINT"]=true,
-    ["VEHICLE::GET_CLOSEST_VEHICLE"]=true,
     ["VISE::_CREATE_VEHICLE"]=true,
     ["PED::SET_PED_INTO_VEHICLE"]=true,
     ["VEHICLE::SET_VEHICLE_ENGINE_ON"]=true,
@@ -254,49 +252,20 @@ local function road(p)
     if distance(r,p)>30 then return nil end
     return r
 end
-local function nearest_vehicle(p,model,radius)
-    if vehicle_lookup_failed then return nil,false end
-    -- GET_CLOSEST_VEHICLE resolves its model through CModelInfo. A zero model
-    -- is not a verified wildcard; it can dereference a missing model record.
-    if type(model)~="string" or not string.match(model,"^0[xX]%x+$")
-        or #model~=18 or string.match(model,"^0[xX]0+$") then
-        trace("refusing invalid vehicle model filter")
-        return nil,false
-    end
-    if not p or read("STREAMING::IS_MODEL_A_VEHICLE","u64->b",model)~=true
-        or read("STREAMING::HAS_MODEL_LOADED","u64->b",model)~=true then
-        return nil,false
-    end
-    trace("vehicle lookup model="..model)
-    local ok,h = call("VEHICLE::GET_CLOSEST_VEHICLE","v3,f32,u64,i32->h",
-        p.x,p.y,p.z,radius,model,0)
-    if not ok then
-        vehicle_lookup_failed=true
-        vise.log("Vice Services: vehicle lookup failed; disabling vehicle arrivals until reload")
-        return nil,false
-    end
-    if type(h)~="string" or #h~=16 then return nil,false end
-    if not valid(h) then return nil,true end
-    if exists(h) then return h,true end
-    return nil,false
-end
-local function choose_spawn(owner,model)
-    local p=pos(owner)
-    if not p then return nil end
-    -- Screen for pre-existing vehicles of this exact model, not an unsafe
-    -- wildcard. The engine's create queue also receives its placement radius.
+local function choose_spawn(snapshot,model)
+    local p=snapshot.center
+    -- Keep the road node within the nearby-list observation radius.
     local start=math.random(0,7)
     for i=0,7 do
         local a=((start+i)%8)*math.pi/4
-        local q=road({x=p.x+45*math.cos(a),y=p.y+45*math.sin(a),z=p.z})
-        if q and distance(q,p)>=25 and distance(q,p)<=75 and math.abs(q.z-p.z)<8 then
-            local near,ok=nearest_vehicle(q,model,12)
-            if not ok then return nil end
-            if not near then return q end
-        end
+        local q=road({x=p.x+30*math.cos(a),y=p.y+30*math.sin(a),z=p.z})
+        if q and distance(q,p)>=22 and distance(q,p)<=35 and math.abs(q.z-p.z)<6
+            and VehicleSpawn.clear_at(snapshot,q,model) then return q end
     end
 end
 local function on_foot(ctx,reason)
+    ctx.vehicle_before=nil
+    ctx.vehicle_candidate=nil
     release_model(ctx)
     release_vehicle(ctx)
     local p=pos(ctx.owner)
@@ -326,11 +295,13 @@ local function on_foot(ctx,reason)
     end)
 end
 local function spawn_driver(ctx)
-    local p=ctx.spawn
+    local p=pos(ctx.ride)
+    if not p then on_foot(ctx,"New vehicle unavailable; walking"); return end
+    local heading=ctx.spawn.heading
     state(ctx,"spawn_ped","Preparing driver")
     trace("queueing NPC model "..tostring(ctx.model))
     ctx.cast:spawn_async({model=ctx.model,x=p.x+2,y=p.y+2,z=p.z,
-        heading=p.heading,snap_ground=true,behavior="none",block_non_temp_events=false,
+        heading=heading,snap_ground=true,behavior="none",block_non_temp_events=false,
         search_radius=3,timeout_ms=15000,tag="vice_guard"},function(ped,err)
         trace("NPC spawn callback: "..(ped and "handle received" or tostring(err)))
         ctx.spawn_result={ped=ped,error=err}
@@ -339,7 +310,7 @@ end
 local function start_ride(ctx,transport)
     local category=vehicles[transport]
     if not category then on_foot(ctx); return end
-    if vehicle_lookup_failed then on_foot(ctx,"Vehicle lookup unavailable; walking"); return end
+    if not VehicleSpawn.available() then on_foot(ctx,"Vehicle snapshot unavailable; walking"); return end
     -- Stream a validated model before making any vehicle lookup.
     local start=math.random(1,#category.models)
     for i=0,#category.models-1 do
@@ -436,33 +407,51 @@ function AI.dispatch(ctx,dt)
     if ctx.ai=="stream_vehicle" then
         if ctx.phase_time>12 then on_foot(ctx,"Vehicle load failed; walking")
         elseif read("STREAMING::HAS_MODEL_LOADED","u64->b",ctx.loading)==true then
-            local s=ctx.spawn or choose_spawn(ctx.owner,ctx.loading)
+            if ctx.command_time<0.25 then return false end
+            ctx.command_time=0
+            trace("taking vehicle snapshot before creation")
+            local before,reason=VehicleSpawn.snapshot(ctx.owner)
+            if not before then on_foot(ctx,(reason or "Snapshot failed").."; walking"); return false end
+            local s=choose_spawn(before,ctx.loading)
             if not s then on_foot(ctx,"No suitable road; walking"); return false end
             ctx.spawn=s
-            local near,ok=nearest_vehicle(s,ctx.loading,12)
-            if not ok or near then on_foot(ctx,"Vehicle lookup unavailable or road occupied; walking"); return false end
+            trace("submitting new vehicle model "..ctx.loading)
             local result=read("VISE::_CREATE_VEHICLE","u64,v3,f32->i32",
                 ctx.loading,s.x,s.y,s.z,s.heading)
-            if result==1 then state(ctx,"wait_vehicle","Waiting for vehicle")
+            if result==1 then
+                ctx.vehicle_before=before
+                ctx.vehicle_candidate=nil
+                state(ctx,"wait_vehicle","Waiting for new vehicle")
             elseif result~=0 then on_foot(ctx,"Vehicle creation failed; walking") end
         end
     elseif ctx.ai=="wait_vehicle" then
-        local candidate,ok=nearest_vehicle(ctx.spawn,ctx.spec.model,8)
-        if not ok then
+        if ctx.phase_time>12 then
             if ctx.cancelled then return false,"Order cancelled" end
-            on_foot(ctx,"Vehicle lookup unavailable; walking")
-            return false
+            on_foot(ctx,"New vehicle not confirmed; walking"); return false
         end
-        if candidate and distance(pos(candidate),ctx.spawn)<8 and
-            string.lower(tostring(read("ENTITY::GET_ENTITY_MODEL","h->u64",candidate)))==string.lower(ctx.spec.model) and empty_driver(candidate) then
-            -- Creation returns no handle. Match model and position only after a clear precheck.
+        if ctx.command_time<0.25 then return false end
+        ctx.command_time=0
+        local after,reason=VehicleSpawn.snapshot(ctx.owner)
+        if not after then
+            if ctx.cancelled then return false,"Order cancelled" end
+            on_foot(ctx,(reason or "Snapshot failed").."; walking"); return false
+        end
+        local candidate,match_error=VehicleSpawn.match(ctx.vehicle_before,after,ctx.spawn,ctx.spec.model)
+        if match_error then
+            if ctx.cancelled then return false,"Order cancelled" end
+            on_foot(ctx,match_error.."; walking"); return false
+        end
+        -- Confirm the same unique new handle in two successive snapshots.
+        if candidate and candidate==ctx.vehicle_candidate then
+            trace("new vehicle confirmed by before/after snapshots")
             ctx.ride=candidate
+            ctx.vehicle_before=nil
+            ctx.vehicle_candidate=nil
             release_model(ctx)
             if ctx.cancelled then return false,"Order cancelled" end
             spawn_driver(ctx)
-        elseif ctx.phase_time>12 then
-            if ctx.cancelled then return false,"Order cancelled" end
-            on_foot(ctx,"Vehicle not found; walking")
+        else
+            ctx.vehicle_candidate=candidate
         end
     elseif ctx.ai=="spawn_ped" then
         if ctx.spawn_result then
@@ -479,12 +468,14 @@ function AI.dispatch(ctx,dt)
                 call("PED::SET_PED_RELATIONSHIP_GROUP_HASH","h,u32->",ctx.ped,relation%4294967296)
             end
             setup_equipment(ctx)
-            if exists(ctx.ride) and empty_driver(ctx.ride) then
+            if exists(ctx.ride) and empty_driver(ctx.ride) and
+                string.lower(tostring(read("ENTITY::GET_ENTITY_MODEL","h->u64",ctx.ride)))==string.lower(ctx.spec.model) and
+                distance(pos(ctx.ride),ctx.spawn)<10 then
                 -- Seat the newly spawned driver before the visible approach.
                 if call("PED::SET_PED_INTO_VEHICLE","h,h,i32->",ctx.ped,ctx.ride,-1) then
                     state(ctx,"seat","Starting vehicle")
-                else release_vehicle(ctx); foot_arrival(ctx) end
-            else release_vehicle(ctx); foot_arrival(ctx) end
+                else release_vehicle(ctx); ctx.actual_transport="On foot"; ctx.vehicle_name=nil; foot_arrival(ctx) end
+            else release_vehicle(ctx); ctx.actual_transport="On foot"; ctx.vehicle_name=nil; foot_arrival(ctx) end
         elseif ctx.phase_time>32 then return false,"Bodyguard spawn timed out" end
     elseif ctx.ai=="seat" then
         if is_driver(ctx.ped,ctx.ride) then
