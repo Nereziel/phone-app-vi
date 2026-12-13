@@ -1,10 +1,12 @@
--- Vice Services v0.3 | VISE Luau
+-- Vice Services v0.4 | VISE Luau
 -- Install: copy the repository scripts/ tree into <runner>/scripts/.
 -- Requires the upstream phone_app, npc_director and world_nav modules.
 -- Set enable_overlay = true in vise.ini. Native gameplay is not needed to load.
 -- All native calls are made from the script tick (or cleanup during unload).
 local PhoneApp = require("phone_app")
 local BodyguardAI = require("bodyguard_ai")
+local BackupAI = require("backup_ai")
+local WorldNav = require("world_nav")
 
 local CONFIG = {
     -- Nil chooses a random validated private-security model. A model name or
@@ -15,7 +17,9 @@ local CONFIG = {
     wallet = 0x96F2DE61,
     armed = true, -- keep suitable personal weapons or request standard loadout
     armour_chance = 0.6, -- chance to supplement existing supported armour zones
-    icon_path = "examples/ui_kit_examples/icon_pin.png",
+    backup_price = 2500,
+    backup_duration = 600,
+    icon_path = "icons/vice_services.png",
     fallback_icon = "0x6FC7906F07CE87BA", -- known stock Settings asset
 }
 local APP_ID = "vice_services"
@@ -63,9 +67,27 @@ local bodyguard = {
     set_mode = BodyguardAI.set_mode,
 }
 
+local backup = {
+    id = "backup",
+    label = "Backup",
+    price = CONFIG.backup_price,
+    duration = CONFIG.backup_duration,
+    transports = BackupAI.radii,
+    options_label = "Patrol radius",
+    options_default = 2,
+    begin = function(ctx) BackupAI.begin(ctx, CONFIG) end,
+    dispatch = BackupAI.dispatch,
+    tick = BackupAI.tick,
+    stop = BackupAI.stop,
+    cancel = BackupAI.cancel,
+    relocate = BackupAI.relocate,
+}
 table.insert(services, bodyguard)
+table.insert(services, backup)
 
-local order = nil
+-- One live order per service; personal protection and a patrol can coexist.
+local orders = {}
+local focus_id = nil
 local balance = nil
 local status = "Ready"
 local page = "home"
@@ -86,49 +108,60 @@ local function notice(message)
     vise.log("Vice Services: " .. message)
 end
 
-local function finish(message)
-    local old = order
-    order = nil
-    if old then
-        local ok, err = pcall(old.service.stop, old)
-        if not ok then vise.log("Vice Services cleanup: " .. tostring(err)) end
-    end
+local function finish(ctx, message)
+    if not ctx or orders[ctx.service.id] ~= ctx then return end
+    orders[ctx.service.id] = nil
+    local ok, err = pcall(ctx.service.stop, ctx)
+    if not ok then vise.log("Vice Services cleanup: " .. tostring(err)) end
+    if focus_id == ctx.service.id then page = "home"; focus_id = nil end
     notice(message)
 end
 
+local function is_friendly(ped)
+    for _,ctx in pairs(orders) do
+        if ctx.ped == ped then return true end
+        for _,m in ipairs(ctx.members or {}) do
+            if m.ped == ped then return true end
+        end
+    end
+    return false
+end
+
 local function request(service, transport)
-    if order then notice("One service at a time"); return end
+    if orders[service.id] then notice("Service already ordered"); return end
     local owner = player()
     local available = wallet(0)
     if not owner or available == nil then notice("Service unavailable"); return end
     if available < service.price then notice("Not enough cash"); return end
-    order = { service = service, owner = owner, state = "dispatch", remaining = service.duration, transport = transport }
-    notice("Dispatching...")
-    local ok, err = pcall(service.begin, order)
-    if not ok then finish("Dispatch failed"); vise.log(tostring(err)) end
+    local ctx = { service = service, owner = owner, state = "dispatch", remaining = service.duration,
+        transport = transport, is_friendly = is_friendly }
+    orders[service.id] = ctx
+    focus_id = service.id; page = "detail"
+    notice("Dispatching " .. service.label)
+    local ok, err = pcall(service.begin, ctx)
+    if not ok then finish(ctx,"Dispatch failed"); vise.log(tostring(err)) end
 end
 
-local function advance(dt)
-    if not order then return end
-    local ctx = order
-    if player() ~= ctx.owner then finish("Service ended: player changed"); return end
+local function advance(ctx, dt)
+    if not ctx then return end
+    if player() ~= ctx.owner then finish(ctx,"Service ended: player changed"); return end
     if ctx.state == "dispatch" then
         local ok, ready, err = pcall(ctx.service.dispatch, ctx, dt)
         if not ok then
-            finish("Dispatch error; no charge"); vise.log(tostring(ready)); return
+            finish(ctx,"Dispatch error; no charge"); vise.log(tostring(ready)); return
         end
-        if err then finish(err .. "; no charge"); return end
+        if err then finish(ctx,err .. "; no charge"); return end
         if not ready then return end
-        if ctx.cancelled then finish("Order cancelled; no charge"); return end
-        -- Charge only after the bodyguard actually reaches the customer.
+        if ctx.cancelled then finish(ctx,"Order cancelled; no charge"); return end
+        -- Charge only after the service confirms arrival/readiness.
         local before = wallet(0)
         if before == nil or before < ctx.service.price then
-            finish("Payment unavailable; no charge"); return
+            finish(ctx,"Payment unavailable; no charge"); return
         end
         local after = wallet(-ctx.service.price)
         if after ~= before - ctx.service.price then
             -- Do not retry an uncertain debit, which could double-charge.
-            finish("Payment unconfirmed; check wallet")
+            finish(ctx,"Payment unconfirmed; check wallet")
             vise.log("Vice Services debit mismatch: before=" .. tostring(before) .. " after=" .. tostring(after))
             return
         end
@@ -138,10 +171,10 @@ local function advance(dt)
         return
     end
     ctx.remaining = math.max(0, ctx.remaining - dt)
-    if ctx.remaining <= 0 then finish("Service expired"); return end
+    if ctx.remaining <= 0 then finish(ctx,"Service expired"); return end
     local ok, reason = pcall(ctx.service.tick, ctx, dt)
-    if not ok then finish("Service error"); vise.log(tostring(reason))
-    elseif reason then finish(reason) end
+    if not ok then finish(ctx,"Service error"); vise.log(tostring(reason))
+    elseif reason then finish(ctx,reason) end
 end
 
 local function action(label, detail, cb)
@@ -149,16 +182,17 @@ local function action(label, detail, cb)
 end
 
 local function rebuild()
+    local order = focus_id and orders[focus_id] or nil
     local rows = {
         { kind = "info", label = "Wallet: " .. (balance and ("$" .. tostring(balance)) or "unavailable") },
         { kind = "info", label = status },
     }
-    if page == "confirm" and selected_service and not order then
+    if page == "confirm" and selected_service and not orders[selected_service.id] then
         local service = selected_service
         table.insert(rows, { kind = "header", label = "Confirm order" })
         table.insert(rows, { kind = "info", label = service.label .. " / " .. tostring(math.floor(service.duration / 60)) .. " min" })
         if service.transports then
-            table.insert(rows, {kind = "choice", label = "Arrival", choices = service.transports,
+            table.insert(rows, {kind = "choice", label = service.options_label or "Arrival", choices = service.transports,
                 value = transport_index, on_change = function(v) transport_index = v end})
         end
         table.insert(rows, action("Confirm hire", "$" .. service.price, function()
@@ -167,8 +201,9 @@ local function rebuild()
             page = "home"; selected_service = nil; dirty = true
         end))
         table.insert(rows, action("Back", nil, function() page = "home"; selected_service = nil; dirty = true end))
-    elseif order then
-        table.insert(rows, { kind = "header", label = "Current order" })
+    elseif page == "detail" and order then
+        local id = order.service.id
+        table.insert(rows, { kind = "header", label = order.service.label })
         table.insert(rows, {kind = "info", label = order.ai_status or "Preparing service"})
         if order.guard_name then
             table.insert(rows, {kind = "info", label = order.guard_name})
@@ -179,6 +214,13 @@ local function rebuild()
         if order.armour_total ~= nil then
             table.insert(rows, {kind = "info", label = "Armour: " .. tostring(order.armour_total)})
         end
+        if order.team_size then
+            table.insert(rows, {kind = "info", label = string.format("Team: %d/%d", order.team_alive or 0, order.team_size)})
+            table.insert(rows, {kind = "info", label = "Zone: " .. tostring(order.radius) .. " m"})
+            if order.state == "dispatch" then
+                table.insert(rows, {kind = "info", label = string.format("Ready: %d/%d",order.team_ready or 0,order.team_size)})
+            end
+        end
         if order.actual_transport then
             table.insert(rows, {kind = "info", label = "Arrival: " .. order.actual_transport})
             if order.vehicle_name then
@@ -187,7 +229,7 @@ local function rebuild()
         end
         if order.state == "dispatch" then
             if not order.cancelled then
-                table.insert(rows, action("Cancel order", nil, function() pending_action = {kind = "cancel"} end))
+                table.insert(rows, action("Cancel order", nil, function() pending_action = {kind = "cancel", id = id} end))
             end
         else
             local seconds = math.ceil(order.remaining)
@@ -195,17 +237,28 @@ local function rebuild()
             if order.service.set_mode then
                 local hold = order.mode == "hold"
                 table.insert(rows, action(hold and "Follow me" or "Wait here", nil, function()
-                    pending_action = {kind = "mode", mode = hold and "follow" or "hold"}
+                    pending_action = {kind = "mode", id = id, mode = hold and "follow" or "hold"}
                 end))
             end
-            table.insert(rows, action("Dismiss", nil, function() pending_action = {kind = "dismiss"} end))
+            if order.service.relocate then
+                table.insert(rows, action("Move zone here", nil, function() pending_action = {kind = "relocate", id = id} end))
+            end
+            table.insert(rows, action(id == "backup" and "Withdraw team" or "Dismiss", nil,
+                function() pending_action = {kind = "dismiss", id = id} end))
         end
+        table.insert(rows, action("Services", nil, function() page = "home"; focus_id = nil; dirty = true end))
     else
         table.insert(rows, { kind = "header", label = "Services" })
         for _, service in ipairs(services) do
             local s = service
-            table.insert(rows, action(s.label, "$" .. s.price, function()
-                selected_service = s; transport_index = 1; page = "confirm"; dirty = true
+            local active = orders[s.id]
+            table.insert(rows, action(s.label, active and (active.state == "active" and "Active" or "Dispatching") or "$" .. s.price, function()
+                if orders[s.id] then
+                    focus_id = s.id; page = "detail"
+                else
+                    selected_service = s; transport_index = s.options_default or 1; page = "confirm"
+                end
+                dirty = true
             end))
         end
     end
@@ -218,7 +271,7 @@ app = PhoneApp.create_app({
     id = APP_ID, title = "Vice Services", subtitle = "Help on demand",
     theme = { header_bg = {0.06,0.22,0.24,1}, accent = {0.21,0.85,0.69,1} },
     on_back = function()
-        if page == "confirm" then page = "home"; selected_service = nil; dirty = true
+        if page ~= "home" then page = "home"; focus_id = nil; selected_service = nil; dirty = true
         else app.visible = false end
     end,
 })
@@ -230,7 +283,7 @@ end
 
 local function register_tile()
     local key = vise.gameui.picture_load(CONFIG.icon_path)
-    if type(key) ~= "string" then key = CONFIG.fallback_icon end
+    if type(key) ~= "string" or key == "0x0000000000000000" then key = CONFIG.fallback_icon end
     local id = vise.gameui.phone.app_add(APP_ID, "Vice Services", key)
     if type(id) == "number" then tile_id = id end
 end
@@ -262,14 +315,23 @@ vise.on_tick(function(dt)
     if vise.native.available() then
         if pending_action then
             local cmd = pending_action; pending_action = nil
+            local ctx = cmd.id and orders[cmd.id] or nil
             if cmd.kind == "hire" then request(cmd.service, cmd.transport)
-            elseif cmd.kind == "cancel" and order and order.state == "dispatch" and order.service.cancel then
-                order.service.cancel(order); dirty = true
-            elseif cmd.kind == "mode" and order and order.state == "active" and order.service.set_mode then
-                order.service.set_mode(order,cmd.mode); dirty = true
-            elseif cmd.kind == "dismiss" and order and order.state == "active" then finish(order.service.label .. " dismissed") end
+            elseif cmd.kind == "cancel" and ctx and ctx.state == "dispatch" and ctx.service.cancel then
+                ctx.service.cancel(ctx); dirty = true
+            elseif cmd.kind == "mode" and ctx and ctx.state == "active" and ctx.service.set_mode then
+                ctx.service.set_mode(ctx,cmd.mode); dirty = true
+            elseif cmd.kind == "relocate" and ctx and ctx.state == "active" and ctx.service.relocate then
+                local ok, moved, reason = pcall(ctx.service.relocate,ctx)
+                notice(ok and moved and "Zone moved" or (ok and reason or "Could not move zone"))
+            elseif cmd.kind == "dismiss" and ctx and ctx.state == "active" then
+                finish(ctx,ctx.service.label .. " dismissed")
+            end
         end
-        advance(dt)
+        for _,service in ipairs(services) do
+            advance(orders[service.id],dt)
+        end
+        WorldNav.tick()
         refresh = refresh - dt
         if refresh <= 0 then
             refresh = 1
@@ -292,6 +354,10 @@ vise.ui.on_hud(function()
 end)
 
 vise.on_unload(function()
-    if order and vise.native.available() then finish("Service unloaded") end
+    if vise.native.available() then
+        for _,service in ipairs(services) do
+            finish(orders[service.id],"Service unloaded")
+        end
+    end
     if tile_id and phone_available() then vise.gameui.phone.app_remove(tile_id) end
 end)

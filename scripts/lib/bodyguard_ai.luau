@@ -487,7 +487,7 @@ local function threat(ctx,p)
             p.x+o[1],p.y+o[2],p.z,9,true,true,out,false,false,false,false)
         if found==true then
             local h=buffer.readstring(out,0,16)
-            if hostile(h,ctx.owner,ctx.ped) then
+            if not (ctx.is_friendly and ctx.is_friendly(h)) and hostile(h,ctx.owner,ctx.ped) then
                 local d=distance(pos(h),p)
                 if d<best_d then best=h; best_d=d end
             end
@@ -551,7 +551,7 @@ function AI.tick(ctx,dt)
 
     -- Injured guards retreat from confirmed threats and do not become invincible.
     local h=health_ratio(ctx.ped)
-    if ctx.last_target and (not hostile(ctx.last_target,ctx.owner,ctx.ped)
+    if ctx.last_target and ((ctx.is_friendly and ctx.is_friendly(ctx.last_target)) or not hostile(ctx.last_target,ctx.owner,ctx.ped)
         or distance(pos(ctx.last_target),p)>30) then ctx.last_target=nil end
     local t=ctx.last_target or threat(ctx,p)
     if t and h<0.25 then
