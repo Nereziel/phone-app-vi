@@ -2,6 +2,7 @@
 local NPC = require("npc_director")
 local Nav = require("world_nav")
 local Location = require("vcser_location")
+local Protection = require("vcser_protection")
 local Backup = {}
 Backup.radii = {"40 m", "60 m", "90 m"}
 local ZERO = string.rep("\0",16)
@@ -112,7 +113,7 @@ function Backup.begin(ctx,config)
     ctx.team_ready=0
     ctx.center=pos(ctx.owner)
     ctx.members={}
-    ctx.original_groups={}
+    ctx.alliances={}
     ctx.elapsed=0
     ctx.scan_timer=0
     ctx.next_member=1
@@ -153,12 +154,9 @@ local function setup_member(ctx,result)
     for _,member in ipairs(ctx.members) do
         if member.ped==ped then return false end
     end
-    local relation=read("PED::GET_PED_RELATIONSHIP_GROUP_HASH","h->i32",ctx.owner)
-    local original=read("PED::GET_PED_RELATIONSHIP_GROUP_HASH","h->i32",ped)
-    if type(original)=="number" then ctx.original_groups[ped]=original%4294967296 end
-    if type(relation)=="number" and type(original)=="number" then
-        call("PED::SET_PED_RELATIONSHIP_GROUP_HASH","h,u32->",ped,relation%4294967296)
-    end
+    local link={owner=ctx.owner,ped=ped}
+    ctx.alliances[ped]=link
+    if not Protection.align(link) then return false end
     if ctx.armed and not NPC.give_loadout(ped,NPC.LOADOUTS.POLICE_OFFICER) then return false end
     local post=ctx.posts[result.index]
     table.insert(ctx.members,{ped=ped,post=post,index=result.index,command=99,
@@ -195,7 +193,7 @@ function Backup.dispatch(ctx,dt)
             end
         end
         ctx.team_ready=ready
-        if ready==ctx.team_size then ctx.ai_status="Patrol active"; return true end
+        if ready==ctx.team_size then Protection.poll(ctx,0); ctx.ai_status="Patrol active"; return true end
         ctx.gear_wait=(ctx.gear_wait or 0)+dt
         ctx.ai_status="Confirming team equipment"
         if ctx.gear_wait>6 then return false,"Team equipment unavailable" end
@@ -205,68 +203,6 @@ function Backup.dispatch(ctx,dt)
     return false
 end
 
-local function attacking(ped,victim)
-    return read("PED::IS_PED_IN_COMBAT","h,h->b",ped,victim)==true
-        or read("PED::GET_MELEE_TARGET_FOR_PED","h->h",ped)==victim
-end
-local function hostile(ctx,ped)
-    if ped==ctx.owner or (ctx.is_friendly and ctx.is_friendly(ped)) or
-        not alive(ped) or not inside(ctx,pos(ped),3) then return false end
-    for _,m in ipairs(ctx.members) do
-        if ped==m.ped then return false end
-    end
-    -- Do not start fights with arbitrary nearby civilians or law enforcement.
-    -- Only a confirmed attacker of a team member or the customer in this zone.
-    if alive(ctx.owner) and inside(ctx,pos(ctx.owner),0) and attacking(ped,ctx.owner) then return true end
-    for _,m in ipairs(ctx.members) do
-        if alive(m.ped) and inside(ctx,pos(m.ped),0) and attacking(ped,m.ped) then return true end
-    end
-    return false
-end
-local function threats(ctx)
-    local result,seen={},{}
-    local function scan(p)
-        if not p or not inside(ctx,p,0) then return end
-        local out=buffer.create(16)
-        local found=read("PED::GET_CLOSEST_PED","v3,f32,b,b,buf,b,b,b,b->b",
-            p.x,p.y,p.z,9.0,true,true,out,false,false,false,false)
-        if found==true then
-            local h=buffer.readstring(out,0,16)
-            if not seen[h] then
-                seen[h]=true
-                if hostile(ctx,h) then table.insert(result,h) end
-            end
-        end
-    end
-    -- Bounded sampling across the fixed zone, plus positions near the team.
-    -- Closest-ped queries cannot enumerate all NPCs.
-    scan(ctx.center)
-    for i=0,7 do
-        local a=i*math.pi/4
-        scan({x=ctx.center.x+ctx.radius*0.48*math.cos(a),
-            y=ctx.center.y+ctx.radius*0.48*math.sin(a),z=ctx.center.z})
-    end
-    for _,m in ipairs(ctx.members) do
-        local p=pos(m.ped)
-        if p then
-            for i=0,3 do
-                local a=i*math.pi/2
-                scan({x=p.x+6*math.cos(a),y=p.y+6*math.sin(a),z=p.z})
-            end
-        end
-        if m.target and not seen[m.target] and hostile(ctx,m.target) then
-            seen[m.target]=true; table.insert(result,m.target)
-        end
-    end
-    local p=pos(ctx.owner)
-    if inside(ctx,p,0) then
-        for i=0,3 do
-            local a=i*math.pi/2
-            scan({x=p.x+6*math.cos(a),y=p.y+6*math.sin(a),z=p.z})
-        end
-    end
-    return result
-end
 local function set_task(m,name,interval,fn)
     if m.task==name and m.command<interval then return true end
     if not fn() then m.task=nil; m.command=0; return false end
@@ -302,13 +238,21 @@ function Backup.tick(ctx,dt)
     ctx.cast:tick(dt)
     ctx.scan_timer=ctx.scan_timer+dt
     local living=0
+    ctx.allianceTimer=(ctx.allianceTimer or 0)-dt
+    local refresh=ctx.allianceTimer<=0
+    if refresh then ctx.allianceTimer=2 end
     for _,m in ipairs(ctx.members) do
         if alive(m.ped) then
             living=living+1
+            local link=ctx.alliances and ctx.alliances[m.ped]
+            if refresh and link then
+                Protection.align(link)
+                if link.hostileRelation then return "Patrol alliance lost" end
+            end
             m.command=m.command+dt
             local p=pos(m.ped)
             -- Enforce the fixed boundary every tick, not only on a threat scan.
-            if m.target and (not inside(ctx,p,3) or not hostile(ctx,m.target)) then
+            if m.target and (not inside(ctx,p,3) or not alive(m.target) or not inside(ctx,pos(m.target),0)) then
                 stop_task(m)
             end
             if not inside(ctx,p,0) then
@@ -319,24 +263,21 @@ function Backup.tick(ctx,dt)
     end
     ctx.team_alive=living
     if living==0 then return "Backup team lost" end
-    if ctx.scan_timer<0.7 then return end
+    if not Protection.poll(ctx,dt) then return end
     local elapsed=ctx.scan_timer; ctx.scan_timer=0
-    local enemies=threats(ctx)
+    local enemies=Protection.scan(ctx)
     local assignments={}
     local fighting,returning=0,0
     for _,m in ipairs(ctx.members) do
         if alive(m.ped) then
             local p=pos(m.ped)
-            local target,score=nil,math.huge
+            local target
             if inside(ctx,p,5) then
-                for _,h in ipairs(enemies) do
-                    local d=distance(p,pos(h))+(assignments[h] or 0)*10
-                    if d<score then score=d; target=h end
-                end
+                target=Protection.pick(enemies,p,m.target,assignments)
             end
             if target then
-                if target~=m.target then stop_task(m) end
-                if set_task(m,"defend",4,function() return NPC.set_combat_target(m.ped,target) end) then
+                if target~=m.target then m.task=nil end
+                if set_task(m,"defend",3,function() return Protection.engage(ctx,m.ped,target) end) then
                     m.target=target
                     assignments[target]=(assignments[target] or 0)+1
                     fighting=fighting+1
@@ -379,8 +320,8 @@ function Backup.stop(ctx)
             if alive(ped) then
                 NPC.clear_tasks(ped,true)
                 call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS","h,b->",ped,false)
-                local group=ctx.original_groups and ctx.original_groups[ped]
-                if group then call("PED::SET_PED_RELATIONSHIP_GROUP_HASH","h,u32->",ped,group) end
+                local link=ctx.alliances and ctx.alliances[ped]
+                if link then Protection.restore(link) end
             end
         end
         ctx.cast:cleanup("release")

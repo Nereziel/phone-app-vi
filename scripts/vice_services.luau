@@ -1,10 +1,11 @@
--- Vice Services v0.7 | VISE Luau
+-- Vice Services v0.8 | VISE Luau
 -- Install: copy the repository scripts/ tree into <runner>/scripts/.
 -- Requires the upstream phone_app, npc_director and world_nav modules.
 local Display = require("vcser_display")
 -- All native calls are made from the script tick (or cleanup during unload).
 local PhoneApp = require("phone_app")
 local BodyguardAI = require("vcser_bodyguard_ai")
+local Medical = require("vcser_medical")
 local Driver = require("vcser_chauffeur")
 local BackupAI = require("vcser_backup_ai")
 local Payments = require("vcser_payments")
@@ -25,6 +26,8 @@ local CONFIG = {
     bodyguard_trace = true, -- temporary dispatch diagnostics in vise.log
     bodyguard_diagnostic = false, -- true: free on-foot spawn/follow test only
     show_guard_blips = true,
+    medical_price = 250,
+    show_medical_blips = true,
     chauffeur_price = 350,
     chauffeur_duration = 1200,
     show_chauffeur_blip = true,
@@ -98,7 +101,13 @@ table.insert(services, {
     stop=Driver.stop, cancel=Driver.cancel, command=Driver.command,
 })
 
--- One live order per service; personal protection and a patrol can coexist.
+table.insert(services, {
+    id="medical", label="Medical", price=CONFIG.medical_price, oneShot=true,
+    begin=Medical.begin, dispatch=Medical.dispatch, tick=Medical.tick,
+    stop=Medical.stop, cancel=Medical.cancel,
+})
+
+-- One live order per service.
 local orders = {}
 local focus_id = nil
 local balance = nil
@@ -179,20 +188,27 @@ local function advance(ctx, dt)
         -- Charge only after the service confirms arrival/readiness.
         local paid, after, reason = Payments.charge(ctx.service.price)
         balance = after
+        if ctx.service.oneShot then
+            -- Treatment is complete. Always let the crew leave, even on a failed debit.
+            ctx.state="active"
+            if paid then ctx.paid_amount=ctx.service.price else ctx.paymentError=reason end
+            notice(paid and ("Health +"..ctx.healed) or reason)
+            return
+        end
         if not paid then finish(ctx, reason); return end
         ctx.paid_amount = ctx.service.price
         ctx.state = "active"
         notice(ctx.service.label .. " active")
         return
     end
-    ctx.remaining = math.max(0, ctx.remaining - dt)
-    if ctx.remaining <= 0 then
+    if ctx.remaining then ctx.remaining = math.max(0, ctx.remaining - dt) end
+    if ctx.remaining == 0 then
         if not ctx.service.command then finish(ctx,"Service expired"); return end
         if not ctx.ending then ctx.service.command(ctx,"dismiss") end
     end
     local ok, reason = pcall(ctx.service.tick, ctx, dt)
     if not ok then finish(ctx,"Service error"); vise.log(tostring(reason))
-    elseif reason then finish(ctx,reason) end
+    elseif reason then finish(ctx,ctx.paymentError or reason) end
 end
 
 local function action(label, detail, cb)
@@ -208,20 +224,23 @@ local function rebuild()
     if page == "confirm" and selected_service and not orders[selected_service.id] then
         local service = selected_service
         table.insert(rows, { kind = "header", label = "Confirm order" })
-        table.insert(rows, { kind = "info", label = service.label .. " / " .. tostring(math.floor(service.duration / 60)) .. " min" })
+        table.insert(rows, { kind = "info", label = service.oneShot and "Medical / one visit" or service.label .. " / " .. tostring(math.floor(service.duration / 60)) .. " min" })
         local owner = player()
         local interior = owner and Location.of(owner)
         local outside = interior == 0
         local available = interior ~= nil and (outside or service.id=="bodyguard")
         if not available then
-            table.insert(rows, {kind="info", label=interior and (service.id=="chauffeur" and "Park outside first" or "Backup needs an outdoor zone") or "Location unavailable"})
+            table.insert(rows, {kind="info", label=interior and (service.oneShot and "Wait outside near a road" or service.id=="chauffeur" and "Park outside first" or "Backup needs an outdoor zone") or "Location unavailable"})
         elseif not outside then
             table.insert(rows, {kind="info", label="Indoors: on foot only"})
         elseif service.transports then
             table.insert(rows, {kind = "choice", label = service.options_label or "Arrival", choices = service.transports,
                 value = transport_index, on_change = function(v) transport_index = v end})
         end
-        if available and service.id=="chauffeur" then
+        if available and service.oneShot then
+            table.insert(rows, {kind="info", label="Wait on foot near a road"})
+            table.insert(rows, {kind="info", label="Pay after treatment"})
+        elseif available and service.id=="chauffeur" then
             table.insert(rows, {kind="info", label="Order from your parked car"})
             table.insert(rows, {kind="info", label="Exit, then board as passenger"})
         end
@@ -229,7 +248,7 @@ local function rebuild()
             local diagnostic = service.id=="bodyguard" and CONFIG.bodyguard_diagnostic
             table.insert(rows, action(diagnostic and "Run diagnostic" or "Pay by bank", diagnostic and "No charge" or "$" .. service.price, function()
                 pending_action = { kind = "hire", service = service,
-                    transport = outside and service.transports[transport_index] or "On foot" }
+                    transport = service.transports and (outside and service.transports[transport_index] or "On foot") }
                 page = "home"; selected_service = nil; dirty = true
             end))
         end
@@ -266,9 +285,12 @@ local function rebuild()
                     pending_action = {kind="driver", id=id, command="board"}
                 end))
             end
-            if not order.cancelled then
+            if not order.cancelled and not order.result then
                 table.insert(rows, action("Cancel order", nil, function() pending_action = {kind = "cancel", id = id} end))
             end
+        elseif order.service.oneShot then
+            table.insert(rows, {kind="info", label="Health +"..order.healed})
+            table.insert(rows, {kind="info", label=order.paymentError or ("Paid: $"..order.paid_amount.." / Bank")})
         else
             if order.paid_amount then
                 table.insert(rows, {kind = "info", label = "Paid: $" .. tostring(order.paid_amount) .. " / Bank"})
@@ -400,8 +422,9 @@ vise.on_tick(function(dt)
         for _,service in ipairs(services) do
             advance(orders[service.id],dt)
             local ctx = orders[service.id]
-            local show = if service.id=="chauffeur" then CONFIG.show_chauffeur_blip else CONFIG.show_guard_blips
-            if ctx and show then Markers.sync(ctx,dt,alive) end
+            local show = if service.id=="medical" then CONFIG.show_medical_blips
+                elseif service.id=="chauffeur" then CONFIG.show_chauffeur_blip else CONFIG.show_guard_blips
+            if ctx and show then Markers.sync(ctx,dt,alive,exists) end
         end
         WorldNav.tick()
         refresh = refresh - dt

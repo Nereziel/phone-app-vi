@@ -3,6 +3,8 @@ local Nav = require("world_nav")
 local Markers = {}
 local solo = {color=0x96085F9C, scale=1.0} -- COLOR_YELLOW
 local chauffeur = {color=0x0490DEB3, scale=1.15} -- COLOR_OBJECTIVE
+local ambulance = {color=0x333FC632, scale=1.15}
+local medic = {color=0x41DD2EAF, scale=0.9}
 local team = {color=0x41DD2EAF, scale=0.78} -- COLOR_WHITE
 
 function Markers.clear(ctx)
@@ -10,7 +12,7 @@ function Markers.clear(ctx)
     ctx.markers = nil
 end
 
-function Markers.sync(ctx, dt, alive)
+function Markers.sync(ctx, dt, alive, exists)
     if ctx.cancelled or ctx.diagnostic then
         if ctx.markers then Markers.clear(ctx) end
         return
@@ -21,10 +23,16 @@ function Markers.sync(ctx, dt, alive)
     local ids = ctx.markers or {}
     ctx.markers = ids
     local wanted = {}
-    if ctx.ped then wanted[ctx.ped] = ctx.service and ctx.service.id=="chauffeur" and chauffeur or solo end
+    if ctx.service and ctx.service.id=="medical" then
+        if ctx.ride then wanted[ctx.ride] = ambulance end
+        if ctx.ped and ctx.onFoot then wanted[ctx.ped] = medic end
+    elseif ctx.ped then
+        wanted[ctx.ped] = ctx.service and ctx.service.id=="chauffeur" and chauffeur or solo
+    end
     for _,m in ipairs(ctx.members or {}) do wanted[m.ped] = team end
     for ped,style in pairs(wanted) do
-        if not alive(ped) then
+        local valid = if style==ambulance then exists(ped) else alive(ped)
+        if not valid then
             wanted[ped] = nil
         elseif not ids[ped] then
             ids[ped] = Nav.add_entity_blip(ped, style)

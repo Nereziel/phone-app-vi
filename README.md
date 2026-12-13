@@ -2,13 +2,21 @@
 
 ![Vice Services app icon](scripts/icons/vice_services.png)
 
-A VISE Luau phone app for on-demand paid NPC services. Version 0.7 adds a chauffeur with waypoint navigation, pickup and a separate driver blip.
+A VISE Luau phone app for on-demand paid NPC services. Version 0.8 adds a medical callout with ambulance and medic blips.
 
 ## Installation
 
 Copy this repository's `scripts/` tree into the VISE runner's `scripts/` directory, preserving the `lib/` and `icons/` subdirectories. Do not remove the upstream VISE libraries. Use VISE 0.5.0 with the native bridge, phone_app, npc_director, world_nav and the stock UI kit (ui_kit_draw.luau, ui_kit_font.luau and ui_kit_atlas.png). Vice Services does not require enable_overlay. Keep existing settings for other mods.
 
 Open the in-game phone and select Vice Services. Use the phone toolkit's keyboard or controller navigation. Select Bodyguard, choose an arrival mode and confirm. The default price is $500 for ten minutes of active service. The in-game bank account is debited only after arrival; orders that fail before arrival are not charged.
+
+## Medical
+
+Order **Medical** outside near a road while injured. Stay within 5 m of your order location while the vehicle is identified. Wait on foot. The ambulance uses a red entity blip. A separate white blip follows the medic on foot. After parking, the medic approaches and stands beside you for four seconds. Moving out of range or entering a vehicle resets treatment progress. There is no custom treatment animation.
+
+The script requests full health through the stock vise_helpers library and checks for an increase before charging $250 once. A failed or cancelled treatment costs nothing. A failed debit after healing is not retried. The medic tries to reboard the same ambulance and drive away. If the crew cannot return, the script releases its entities without deleting them. Road access, actual health changes, model availability, siren, blips and departure still require in-game verification.
+
+Set medical_price and show_medical_blips in scripts/vice_services.luau. Requires vise_helpers, world_nav, npc_director and the guarded vehicle snapshot API. Search vise.log for "Vice Medical" to follow the dispatch stages.
 
 ## Chauffeur
 
@@ -19,6 +27,14 @@ Open the in-game phone and select Vice Services. Use the phone toolkit's keyboar
 5. **Stop and wait** brakes where the vehicle is. **Pick me up** requests a nearby road while you are outside on foot. Keep the vehicle within streaming range. **Dismiss** and expiry request a stop before the driver exits. The script never deletes your car.
 
 Settings in scripts/vice_services.luau include chauffeur_price, chauffeur_duration (seconds) and show_chauffeur_blip. The driver uses an objective-color entity blip. The phone shows straight-line distance. The script retries a stalled drive twice before stopping. Navigation, braking, passenger entry, model availability, marker appearance and vehicle retention still need live verification. Reloading mid-trip can interrupt cleanup.
+
+## Protection
+
+Bodyguard and Backup share vcser_protection.luau. Both poll for damage and melee targets about every 150 ms, sample nearby NPCs every 450 ms and remember confirmed attackers for three seconds. The scanner checks the attacker against the customer and service members. Aiming at a bystander alone does not count. Customer threats take priority. Patrol members split equally urgent targets inside their zone. They use ally settings without joining the follow group.
+
+The bodyguard also checks the immediate area every 150 ms. On foot, the escort can intervene before damage for relationship 4 within 8 m, relationship 5 within 18 m, or police within 22 m while wanted. These are maximum distances for sampled NPCs. Direct attacks take priority. Backup keeps its defensive zone policy.
+
+The design draws on [Kerosene](https://github.com/ACDevkit/Kerosene/blob/HEAD/src/bodyguards.cpp) for threat memory and assignments and [WorldSmith](https://git.gtahub.st/WorldSmith/WorldSmithTrainerVI/src/branch/main/core/src/people.rs) for melee checks and target registration. Nearby probes are bounded. Check vise.log for "Vice protection v6 loaded". Task acceptance only confirms the script call. Verify the NPC response in game.
 
 ## Location and map
 

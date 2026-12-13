@@ -4,6 +4,7 @@ local NPC = require("npc_director")
 local VehicleSpawn = require("vcser_vehicle_spawn")
 
 local Location = require("vcser_location")
+local Protection = require("vcser_protection")
 local AI = {}
 AI.transports = {"Auto", "Car", "Motorcycle", "Scooter", "On foot"}
 -- Model keys from the VISE vehicle and ped catalogs. Scooter = mobility scooter.
@@ -153,11 +154,13 @@ local function setup_equipment(ctx)
 
     -- Optional, one-time partial armour fill, only within positive per-zone
     -- capacity reported by the game. Do not invent capacity or refill in combat.
+    local caps={}
     if math.random()<ctx.armour_chance then
         local fraction=math.random(35,75)/100
         for zone=0,5 do
             local cap=read("PED::_GET_PED_MAX_ARMOUR_ON_BODY_PART","h,i32->f32",ctx.ped,zone)
             local current=read("PED::_GET_PED_ARMOUR_ON_BODY_PART","h,i32->f32",ctx.ped,zone)
+            table.insert(caps,tostring(cap))
             if finite(cap) and cap>0 and finite(current) and current>=0 and cap*fraction>current then
                 call("PED::_FORCE_SET_PED_ARMOUR_ON_BODY_PART","h,f32,i32,b->",
                     ctx.ped,cap*fraction,zone,false)
@@ -165,13 +168,14 @@ local function setup_equipment(ctx)
         end
     end
     read_armour(ctx)
+    vise.log("Vice Services bodyguard: armour caps="..(#caps>0 and table.concat(caps,",") or "skipped").." total="..tostring(ctx.armour_total))
 end
 
 local function update_equipment(ctx,dt)
     if not ctx.gear_pending or not alive(ctx.ped) then return end
     ctx.gear_elapsed=ctx.gear_elapsed+dt
     ctx.gear_poll=ctx.gear_poll+dt
-    if ctx.gear_poll<0.5 then return end
+    if ctx.gear_poll<(ctx.gear_elapsed>5 and 2 or 0.5) then return end
     ctx.gear_poll=0
     local key=held_weapon(ctx.ped)
     if key then
@@ -183,7 +187,7 @@ local function update_equipment(ctx,dt)
         end
     elseif ctx.gear_elapsed>=5 then
         ctx.weapon_name="Not confirmed"
-        ctx.gear_pending=false
+        ctx.gear_pending=ctx.gear_elapsed<30
     end
 end
 
@@ -217,7 +221,7 @@ end
 local function follow(ped,owner,fast)
     return call("TASK::TASK_FOLLOW_TO_OFFSET_OF_ENTITY",
         "h,h,v3,f32,i32,f32,b,b,b,b,b->",
-        ped,owner,0,-2.5,0,fast and 3.0 or 1.5,-1,2.0,false,false,true,false,true)
+        ped,owner,0,-1.7,0,fast and 3.0 or 1.5,-1,1.3,false,false,true,false,true)
 end
 local function release_model(ctx)
     if ctx.loading then
@@ -241,29 +245,8 @@ local function state(ctx,name,status)
     ctx.command_time = 0
     ctx.ai_status = status
 end
-local function road(p)
-    -- Output buffers are aligned by the VISE bridge, not raw pointers.
-    local v, h = buffer.create(16), buffer.create(4)
-    local yes = read("PATH::GET_CLOSEST_VEHICLE_NODE_WITH_HEADING","v3,buf,buf,i32->b",
-        p.x,p.y,p.z,v,h,1)
-    if yes ~= true then return nil end
-    local r = {x=buffer.readf32(v,0),y=buffer.readf32(v,4),z=buffer.readf32(v,8),
-        heading=buffer.readf32(h,0)}
-    if not (finite(r.x) and finite(r.y) and finite(r.z) and finite(r.heading)) then return nil end
-    if distance(r,p)>30 then return nil end
-    return r
-end
-local function choose_spawn(snapshot,model)
-    local p=snapshot.center
-    -- Keep the road node within the nearby-list observation radius.
-    local start=math.random(0,7)
-    for i=0,7 do
-        local a=((start+i)%8)*math.pi/4
-        local q=road({x=p.x+30*math.cos(a),y=p.y+30*math.sin(a),z=p.z})
-        if q and distance(q,p)>=22 and distance(q,p)<=35 and math.abs(q.z-p.z)<6
-            and Location.at(q)==0 and VehicleSpawn.clear_at(snapshot,q,model) then return q end
-    end
-end
+local Road = require("vcser_road")
+local road, choose_spawn = Road.nearest, Road.spawn
 local function on_foot(ctx,reason)
     ctx.vehicle_before=nil
     ctx.vehicle_candidate=nil
@@ -301,7 +284,7 @@ local function on_foot(ctx,reason)
     state(ctx,"spawn_ped",reason or "Approaching on foot")
     trace("queueing NPC model "..tostring(ctx.model))
     ctx.cast:spawn_async({model=ctx.model,x=q.x,y=q.y,z=q.z,heading=0,
-        snap_ground=not indoors,behavior="none",block_non_temp_events=false,
+        snap_ground=not indoors,behavior="none",block_non_temp_events=true,
         search_radius=3,timeout_ms=15000,tag="vice_guard"},function(ped,err)
         trace("NPC spawn callback: "..(ped and "handle received" or tostring(err)))
         ctx.spawn_result={ped=ped,error=err}
@@ -324,7 +307,7 @@ local function spawn_driver(ctx)
     state(ctx,"spawn_ped","Preparing driver")
     trace("queueing NPC model "..tostring(ctx.model))
     ctx.cast:spawn_async({model=ctx.model,x=p.x+2,y=p.y+2,z=p.z,
-        heading=heading,snap_ground=true,behavior="none",block_non_temp_events=false,
+        heading=heading,snap_ground=true,behavior="none",block_non_temp_events=true,
         search_radius=3,timeout_ms=15000,tag="vice_guard"},function(ped,err)
         trace("NPC spawn callback: "..(ped and "handle received" or tostring(err)))
         ctx.spawn_result={ped=ped,error=err}
@@ -359,6 +342,7 @@ function AI.begin(ctx,config)
     ctx.armed=config.armed~=false
     ctx.armour_chance=math.clamp(tonumber(config.armour_chance) or 0.6,0,1)
     ctx.mode="follow"
+    ctx.proactive=true
     ctx.cast=NPC.Director.new({default_cleanup_mode="release",auto_cleanup_on_unload=false,
         prune_dead_on_tick=false})
     ctx.elapsed=0
@@ -410,7 +394,75 @@ local function stop_ride(ctx)
     brake(ctx)
 end
 
--- Returns ready, fatal error. Payment happens in the caller only on ready.
+local group=Protection.group
+local function member(ped,party)
+    return valid(party) and read("PED::IS_PED_GROUP_MEMBER","h,h,b->b",ped,party,false)==true
+end
+
+-- Only remove links installed for this order, never clear the player's buddy list.
+local function set_buddy(ctx,enabled)
+    if not enabled then
+        if ctx.buddyMode then
+            call("PED::_SET_ENABLE_BUDDY_MODE","h,b->",ctx.ped,false)
+            ctx.buddyMode=nil
+        end
+        if ctx.addedBuddy and exists(ctx.owner) then
+            call("PED::_BUDDY_REMOVE_PED","h,h->",ctx.owner,ctx.ped)
+            ctx.addedBuddy=nil
+        end
+        return false
+    end
+    local linked=read("PED::_ARE_BOTH_PEDS_IN_SAME_BUDDY_GROUP","h,h->b",ctx.owner,ctx.ped)
+    if linked==false and not ctx.last_target then
+        ctx.addedBuddy=call("PED::_BUDDY_ADD_PED","h,h->",ctx.owner,ctx.ped)
+        linked=read("PED::_ARE_BOTH_PEDS_IN_SAME_BUDDY_GROUP","h,h->b",ctx.owner,ctx.ped)
+    end
+    if not ctx.buddyMode or linked==false then
+        ctx.buddyMode=call("PED::_SET_ENABLE_BUDDY_MODE","h,b->",ctx.ped,true)
+    end
+    return linked
+end
+
+local function leave_party(ctx)
+    set_buddy(ctx,false)
+    if member(ctx.ped,ctx.joined) then call("PED::REMOVE_PED_FROM_GROUP","h->",ctx.ped) end
+    ctx.joined=nil
+end
+
+local function sync_group(ctx,canJoin)
+    local ped=ctx.ped
+    local matched,side,desired,relation=Protection.align(ctx)
+    if not side then return false end
+    local linked=canJoin and ctx.mode~="hold" and set_buddy(ctx,true)
+    local party=read("PED::GET_PED_GROUP_INDEX","h->h",ctx.owner)
+    ctx.party=valid(party) and party or nil
+    if canJoin and ctx.party and ctx.mode~="hold" and not ctx.last_target then
+        if not member(ped,party) then
+            call("PED::SET_PED_AS_GROUP_MEMBER","h,h->",ped,party)
+            if member(ped,party) then
+                ctx.joined=party
+                call("PED::SET_PED_CAN_TELEPORT_TO_GROUP_LEADER","h,h,b->",ped,party,false)
+            end
+        end
+    end
+    local status="side="..side.." matched="..tostring(matched).." member="..tostring(member(ped,party))
+        .." faction="..desired.." relation="..tostring(relation).." buddy="..tostring(linked)
+        .." modeCall="..tostring(ctx.buddyMode==true).." pairCall="..tostring(ctx.pairBlock)
+        .." shield="..tostring(ctx.shield==side)
+    if ctx.allianceLog~=status then
+        vise.log("Vice Services bodyguard: alliance v5 "..status)
+        ctx.allianceLog=status
+    end
+    return matched
+end
+
+local function maintain_alliance(ctx,dt)
+    ctx.group_timer=(ctx.group_timer or 0)-dt
+    if ctx.group_timer>0 then return end
+    ctx.group_timer=2
+    ctx.allied=sync_group(ctx,true)
+end
+
 function AI.dispatch(ctx,dt)
     ctx.elapsed=ctx.elapsed+dt
     ctx.phase_time=ctx.phase_time+dt
@@ -484,6 +536,7 @@ function AI.dispatch(ctx,dt)
         end
     elseif ctx.ai=="spawn_ped" then
         if ctx.spawn_result then
+            if ctx.spawn_result.ped==ctx.owner then return false,"Invalid bodyguard handle" end
             ctx.ped=ctx.spawn_result.ped
             if ctx.cancelled then return false,"Order cancelled" end
             if not alive(ctx.ped) then return false,"Bodyguard spawn failed" end
@@ -492,10 +545,13 @@ function AI.dispatch(ctx,dt)
                 foot_arrival(ctx)
                 return false
             end
-            local relation=read("PED::GET_PED_RELATIONSHIP_GROUP_HASH","h->i32",ctx.owner)
-            if type(relation)=="number" then
-                call("PED::SET_PED_RELATIONSHIP_GROUP_HASH","h,u32->",ctx.ped,relation%4294967296)
+            NPC.clear_tasks(ctx.ped,false)
+            if type(vise.joaat)=="function" then
+                local cop=vise.joaat("COP")%4294967296
+                if group(ctx.ped)==cop or group(ctx.ped,true)==cop then return false,"Police model rejected" end
             end
+            ctx.allied=sync_group(ctx,false)
+            if not ctx.allied then return false,"Bodyguard alliance unavailable" end
             setup_equipment(ctx)
             if exists(ctx.ride) and Location.of(ctx.owner)==0 and empty_driver(ctx.ride) and
                 string.lower(tostring(read("ENTITY::GET_ENTITY_MODEL","h->u64",ctx.ride)))==string.lower(ctx.spec.model) and
@@ -540,6 +596,8 @@ function AI.dispatch(ctx,dt)
     elseif ctx.ai=="walk" then
         if not alive(ctx.ped) then return false,"Bodyguard lost before arrival" end
         local d=distance(pos(ctx.ped),p)
+        if not ctx.diagnostic then maintain_alliance(ctx,dt) end
+        if ctx.hostileRelation then return false,"Bodyguard alliance lost" end
         if ctx.diagnostic then
             -- Exercise only the basic follow task; never activate or bill a diagnostic.
             if not ctx.last_goal or ctx.command_time>=3 then
@@ -553,6 +611,7 @@ function AI.dispatch(ctx,dt)
         end
         if d<=5 and Location.together(ctx.owner,ctx.ped,p,pos(ctx.ped)) and not vehicle_of(ctx.ped) and not vehicle_of(ctx.owner) then
             if not follow(ctx.ped,ctx.owner,false) then return false,"Follow task unavailable" end
+            Protection.poll(ctx,0)
             state(ctx,"follow","Protection active")
             trace("arrival ready; next step bank payment")
             tracing=false
@@ -585,31 +644,6 @@ function AI.dispatch(ctx,dt)
     return false
 end
 
-local function hostile(ped,owner,guard)
-    if ped==guard or ped==owner or not alive(ped) then return false end
-    return read("PED::IS_PED_IN_COMBAT","h,h->b",ped,owner)==true
-        or read("PED::GET_MELEE_TARGET_FOR_PED","h->h",ped)==owner
-        or read("PED::IS_PED_IN_COMBAT","h,h->b",ped,guard)==true
-        or read("PED::GET_MELEE_TARGET_FOR_PED","h->h",ped)==guard
-end
-local offsets={{0,0},{6,0},{-6,0},{0,6},{0,-6},{10,10},{10,-10},{-10,10},{-10,-10}}
-local function threat(ctx,p)
-    local best,best_d=nil,math.huge
-    local out=buffer.create(16)
-    -- Bounded scan: nearby-ped list returns an unsafe script heap pointer.
-    for _,o in ipairs(offsets) do
-        local found=read("PED::GET_CLOSEST_PED","v3,f32,b,b,buf,b,b,b,b->b",
-            p.x+o[1],p.y+o[2],p.z,9,true,true,out,false,false,false,false)
-        if found==true then
-            local h=buffer.readstring(out,0,16)
-            if not (ctx.is_friendly and ctx.is_friendly(h)) and hostile(h,ctx.owner,ctx.ped) then
-                local d=distance(pos(h),p)
-                if d<best_d then best=h; best_d=d end
-            end
-        end
-    end
-    return best
-end
 local function health_ratio(ped)
     local hp=read("ENTITY::GET_ENTITY_HEALTH","h->i32",ped)
     local max=read("ENTITY::GET_ENTITY_MAX_HEALTH","h,b->i32",ped,false)
@@ -627,6 +661,7 @@ end
 function AI.set_mode(ctx,mode)
     if mode~="follow" and mode~="hold" then return end
     ctx.mode=mode
+    if mode=="hold" then leave_party(ctx) else ctx.allied=sync_group(ctx,true) end
     ctx.command_time=999
 end
 
@@ -634,17 +669,20 @@ function AI.tick(ctx,dt)
     ctx.cast:tick(dt)
     if not alive(ctx.ped) then return "Bodyguard lost" end
     if not alive(ctx.owner) then return "Customer unavailable" end
+    maintain_alliance(ctx,dt)
+    if ctx.hostileRelation then return "Bodyguard alliance lost" end
     update_equipment(ctx,dt)
     ctx.command_time=ctx.command_time+dt
     ctx.scan_timer=ctx.scan_timer+dt
-    if ctx.scan_timer<0.6 then return end
+    if not Protection.poll(ctx,dt) then return end
+    local elapsed=ctx.scan_timer
     ctx.scan_timer=0
     read_armour(ctx)
     local p,g=pos(ctx.owner),pos(ctx.ped)
     if not p or not g then return "Bodyguard unavailable" end
     local d=distance(p,g)
     if d>180 then
-        ctx.lost_time=(ctx.lost_time or 0)+0.6
+        ctx.lost_time=(ctx.lost_time or 0)+elapsed
         if ctx.lost_time>15 then return "Bodyguard could not keep up" end
     else ctx.lost_time=0 end
 
@@ -666,9 +704,17 @@ function AI.tick(ctx,dt)
 
     -- Injured guards retreat from confirmed threats and do not become invincible.
     local h=health_ratio(ctx.ped)
-    if ctx.last_target and ((ctx.is_friendly and ctx.is_friendly(ctx.last_target)) or not hostile(ctx.last_target,ctx.owner,ctx.ped)
-        or distance(pos(ctx.last_target),p)>30) then ctx.last_target=nil end
-    local t=ctx.last_target or threat(ctx,p)
+    local t,rank=Protection.pick(Protection.scan(ctx),p,ctx.last_target)
+    if t and not ctx.last_target and member(ctx.ped,ctx.party) then
+        -- The group follow task can override defense. Keep the ally faction and buddy link.
+        call("PED::REMOVE_PED_FROM_GROUP","h->",ctx.ped)
+        ctx.joined=nil
+    elseif ctx.last_target and not t then
+        NPC.clear_tasks(ctx.ped,false)
+        ctx.command_time=999
+        ctx.last_target=nil
+        if ctx.mode~="hold" then ctx.allied=sync_group(ctx,true) end
+    end
     if t and h<0.25 then
         ctx.last_target=t
         next_task(ctx,"retreat","Injured; retreating",function()
@@ -679,10 +725,13 @@ function AI.tick(ctx,dt)
     if t then
         local changed=t~=ctx.last_target
         ctx.last_target=t
-        if changed then ctx.command_time=999 end
+        if changed then
+            ctx.command_time=999
+            vise.log("Vice Services bodyguard: defending "..(rank==2 and "self" or "customer"))
+        end
         next_task(ctx,"protect","Defending you",function()
-            return NPC.set_combat_target(ctx.ped,t)
-        end,5)
+            return Protection.engage(ctx,ctx.ped,t)
+        end,1.2)
         return
     end
     ctx.last_target=nil
@@ -708,10 +757,10 @@ function AI.tick(ctx,dt)
             end,2)
         end
     else
-        local name=d>8 and "catch_up" or "follow"
-        next_task(ctx,name,d>8 and "Catching up" or "Following you",function()
-            return follow(ctx.ped,ctx.owner,d>8)
-        end,d>8 and 3 or 8)
+        local fast=d>5 or (ctx.ai=="catch_up" and d>3)
+        next_task(ctx,fast and "catch_up" or "follow",fast and "Catching up" or "Following you",function()
+            return follow(ctx.ped,ctx.owner,fast)
+        end,fast and 3 or 8)
     end
 end
 
@@ -730,6 +779,9 @@ function AI.stop(ctx)
         elseif not vehicle_of(ctx.ped) then
             NPC.clear_tasks(ctx.ped,false)
         end
+        leave_party(ctx)
+        Protection.restore(ctx)
+        call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS","h,b->",ctx.ped,false)
         -- Hand NPC and vehicle back to the world without forcing an exit.
     end
     if ctx.cast then ctx.cast:cleanup("release") end

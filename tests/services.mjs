@@ -34,7 +34,7 @@ local mods={
     world_nav={add_entity_blip=function(p,opts)added+=1;return added end,remove_blip=function(id)removed+=1 end},
 }
 local function require(k)return assert(mods[k],k)end
-${["location","markers"].map(n=>fs.existsSync("scripts/lib/vcser_"+n+".luau")?"mods.vcser_"+n+"=(function()\n"+mod(n)+"\nend)()":"").join("\n")}
+${["location","markers","road","protection"].map(n=>fs.existsSync("scripts/lib/vcser_"+n+".luau")?"mods.vcser_"+n+"=(function()\n"+mod(n)+"\nend)()":"").join("\n")}
 local ai=(function() ${mod("bodyguard_ai")} end)()
 local backup=(function() ${mod("backup_ai")} end)()
 local function order()
@@ -58,6 +58,143 @@ offset=0;interior=0;point=0;c=order();assert(c.ai=="stream_vehicle")
 interior=12;point=12;ai.dispatch(c,.3);assert(spawned and vehicles==0,"entered while loading")
 interior=0;point=0;c=order();ai.dispatch(c,.3);assert(vehicles==1,"outdoor vehicle")
 roadOffset=6;c=order();assert(spawned and c.actual_transport=="On foot","road on bridge")
+assert(spawned.block_non_temp_events,"guard must ignore ambient provocations")
+local attacker=string.rep("x",16)
+local ally=string.rep("a",16)
+local provoker=string.rep("z",16)
+local alias=string.rep("q",16)
+local group,clears,target,aggro=7,0,nil,true
+local party=string.rep("t",16)
+local home,joined,damage,law=8,false,true,1
+local allyRelation=1
+local buddy,mode,pairBlock,adds=false,false,false,0
+vise.joaat=function(name)return name=="rel_player_ally" and 42 or 99 end
+local candidates={alias,ally,provoker,attacker}
+local sample=0
+local hpNow,source,inFight=100,nil,true
+local incoming=false
+local wanted,cop,attitude,busy=0,false,3,false
+local hitFlag,melee,registered,outside=false,nil,nil,false
+local otherAttacker=string.rep("r",16)
+local second=string.rep("s",16)
+local squad=string.rep("b",16)
+mods.npc_director.clear_tasks=function(p)assert(p==guard);clears+=1;aggro=false;return true end
+mods.npc_director.set_combat_target=function(p,t)assert(p==guard and t==attacker);target=t;return true end
+mods.npc_director.give_loadout=function()return true end
+cast.cleanup=function()end
+vise.native.call=function(n,s,a,b,x,y,z,out1,out2,...)
+    if n=="PLAYER::GET_PLAYER_WANTED_LEVEL" then return wanted end
+    if n=="PED::_IS_PED_A_COP" then return cop and a==attacker end
+    if n=="PED::GET_RELATIONSHIP_BETWEEN_PEDS" and a==attacker and b==owner then return attitude end
+    if n=="PED::IS_PED_IN_COMBAT" and a==guard and b==attacker then return busy end
+    if n=="PED::REGISTER_TARGET" then registered=b end
+    if n=="ENTITY::GET_ENTITY_COORDS" and outside and a==attacker then return 160,200,30 end
+    if n=="ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ANY_PED" then return a==owner and hitFlag end
+    if n=="ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY" then return a==owner and hitFlag and b==attacker end
+    if n=="PED::GET_MELEE_TARGET_FOR_PED" and a==attacker and incoming then return owner end
+    if n=="PED::GET_MELEE_TARGET_FOR_PED" and a==owner then return melee end
+    if n=="ENTITY::GET_ENTITY_HEALTH" then return a==owner and hpNow or 100 end
+    if n=="ENTITY::_GET_ENTITY_MOST_RECENT_DAMAGER" then return source end
+    if n=="ENTITY::IS_ENTITY_A_PED" then return true end
+    if n=="PED::_ARE_BOTH_PEDS_IN_SAME_BUDDY_GROUP" then return buddy end
+    if n=="PED::_BUDDY_ADD_PED" then assert(a==owner and b==guard);buddy=true;adds+=1 end
+    if n=="PED::_BUDDY_REMOVE_PED" then assert(a==owner and b==guard);buddy=false end
+    if n=="PED::_SET_ENABLE_BUDDY_MODE" then assert(a==guard);mode=b end
+    if n=="PED::_SET_BLOCK_EVENTS_FOR_BUDDY_PEDS" then assert(a==owner and b==guard and y==false);pairBlock=x end
+    if n=="PED::GET_RELATIONSHIP_BETWEEN_PEDS" then return group==42 and allyRelation or 1 end
+    if n=="PED::GET_PED_RELATIONSHIP_GROUP_DEFAULT_HASH" then return home end
+    if n=="PED::SET_PED_RELATIONSHIP_GROUP_DEFAULT_HASH" then home=b end
+    if n=="PED::GET_PED_GROUP_INDEX" then return party end
+    if n=="PED::IS_PED_GROUP_MEMBER" then return a==guard and joined end
+    if n=="PED::SET_PED_AS_GROUP_MEMBER" then assert(a==guard and b==party);joined=true end
+    if n=="PED::REMOVE_PED_FROM_GROUP" then joined=false end
+    if n=="LAW::_SET_MISSION_ENTITY_BEHAVIOUR" then law=b end
+    if n=="ENTITY::SET_ENTITY_CAN_BE_DAMAGED_BY_RELATIONSHIP_GROUP" then assert(x==11);damage=b end
+    if n=="PED::GET_PED_RELATIONSHIP_GROUP_HASH" then return a==owner and 11 or group end
+    if n=="PED::SET_PED_RELATIONSHIP_GROUP_HASH" then assert(a==guard);group=b end
+    if n=="PED::IS_PED_A_PLAYER" then return a==owner or a==alias end
+    if n=="PED::IS_PED_IN_COMBAT" then
+        return (a==guard and b==owner and aggro) or (inFight and (a==attacker or a==otherAttacker) and b==owner)
+            or (inFight and a==provoker and b==guard) or a==ally or a==alias
+    end
+    if n=="PED::GET_CLOSEST_PED" then
+        sample+=1
+        local h=candidates[sample]
+        if h then buffer.writestring(out2,0,h);return true end
+        return false
+    end
+    return call(n,s,a,b,x,y,z)
+end
+c.armed=false;c.armour_chance=0;c.spawn_result={ped=guard}
+c.is_friendly=function(p)return p==ally end
+ai.dispatch(c,.1);assert(group==42 and home==42 and not damage and law==0,"native alliance")
+aggro=true;group=9
+local beforeClear=clears
+ai.tick(c,.6)
+assert(clears==beforeClear and group==42 and not joined and buddy and mode and pairBlock,"pause group following without dropping alliance")
+assert(target==attacker and registered==attacker,"prioritize owner over guard")
+inFight=false;c.last_target=owner;target=nil;sample=0;candidates={owner,ally,alias}
+ai.tick(c,5)
+ai.tick(c,.6);assert(not target and not c.last_target and joined,"resume party after danger")
+ai.set_mode(c,"hold");assert(not joined and not mode and not buddy and pairBlock)
+ai.set_mode(c,"follow");assert(joined and buddy and mode and adds==2)
+local savedParty=party
+party=nil;joined=false;home=8;group=7;sample=0
+ai.tick(c,2.1);assert(group==42 and home==42 and not joined and not damage)
+assert(adds==2,"no duplicate buddy registration")
+buddy=false;party=savedParty;ai.tick(c,2.1);assert(joined and buddy and adds==3,"rejoin restored player group")
+inFight=false;candidates={};source=attacker;hpNow=89;target=nil
+ai.tick(c,.2);assert(target==attacker,"fresh hit missed by nearby scan")
+target=nil;ai.tick(c,5);assert(not target and not c.last_target,"old damage must expire")
+hpNow=80;source=ally;ai.tick(c,.6);assert(not target,"friendly hit")
+source=nil;cop=true;sample=0;candidates={attacker}
+ai.tick(c,.6);assert(not target,"neutral patrol")
+wanted=2;sample=0
+ai.tick(c,.16);assert(target==attacker,"nearby police while wanted")
+wanted=0;target=nil;ai.tick(c,.16);assert(not c.last_target,"stand down after pursuit")
+cop=false;attitude=4;sample=0
+ai.tick(c,.16);assert(target==attacker,"unfriendly before first hit")
+target=nil;attitude=5;ai.tick(c,1.3);assert(target==attacker,"retry stalled defense")
+target=nil;busy=true;ai.tick(c,1.3);assert(not target,"do not restart active defense")
+busy=false;attitude=3;ai.tick(c,.16);assert(not c.last_target,"neutral again")
+incoming=true;sample=0;ai.tick(c,.16);assert(target==attacker,"intercept melee between wide scans")
+incoming=false;target=nil;candidates={};ai.tick(c,4)
+allyRelation=5
+ai.tick(c,2.1);assert(group==11 and home==11 and buddy,"hostile ally faction must fall back")
+ai.stop(c);assert(group==7 and home==8 and damage and not joined and not mode and not pairBlock and not buddy,"restore original group")
+local center={x=100,y=200,z=30}
+local function patrolMember(ped)
+    return {ped=ped,post=center,goal=center,command=99,patrol_wait=0}
+end
+local zone={owner=owner,cast=cast,center=center,radius=40,scan_timer=0,
+    members={patrolMember(squad),patrolMember(second)},is_friendly=c.is_friendly}
+local sent={}
+mods.npc_director.clear_tasks=function()return true end
+mods.npc_director.set_combat_target=function(p,t,opts)
+    assert(registered==t and opts.threat_response==0)
+    sent[p]=t;return true
+end
+source=nil;backup.tick(zone,.7)
+hitFlag=true;melee=attacker
+backup.tick(zone,.2)
+assert(sent[squad]==attacker and sent[second]==attacker,"team missed melee without HP loss")
+hitFlag=false;melee=nil;backup.tick(zone,.7)
+assert(zone.members[1].target==attacker,"team forgot attacker")
+outside=true;backup.tick(zone,.1);assert(not zone.members[1].target,"zone escape")
+outside=false;backup.tick(zone,5)
+sent={};hpNow=65;source=ally;backup.tick(zone,.7);assert(not next(sent),"attacked ally")
+source=attacker;hpNow=57;backup.tick(zone,.2);assert(sent[squad]==attacker,"team missed direct damage")
+sample=0;candidates={attacker,otherAttacker};inFight=true
+backup.tick(zone,.7)
+assert(sent[squad]~=sent[second] and (sent[squad]==otherAttacker or sent[second]==otherAttacker),"split threats")
+inFight=false;sample=0;candidates={}
+backup.tick(zone,5)
+assert(not zone.members[1].target and not zone.members[2].target,"end of threat memory")
+sent={};melee=attacker;source=nil;hitFlag=false;backup.tick(zone,.5)
+assert(not next(sent),"player melee selection alone is not proof")
+incoming=true;backup.tick(zone,.5)
+assert(sent[squad]==attacker,"incoming melee before damage")
+vise.native.call=call
 local m=mods.vcser_markers
 local team={members={{ped=guard},{ped=owner}}}
 local function alive(p)return p~=owner end
@@ -135,6 +272,66 @@ ownerX=100;ch.tick(ride,1);assert(not ride.route and ride.ai_status=="Arrived. W
 speed=10;ch.command(ride,"dismiss");ch.tick(ride,1);assert(leaves==0)
 speed=0;ch.tick(ride,1);assert(leaves==1)
 seats[-1]=nil;assert(ch.tick(ride,1))
+local hp,writes,leaveCount,departures,ignore=60,0,0,0,false
+local ambulance=string.rep("a",16)
+local medic=string.rep("m",16)
+local ax,mx,seated,siren=130,130,false,false
+mods.vise_helpers={model_hash64=function()return "model" end,set_entity_health=function(p,n)
+    assert(p==owner and not seated and mx==100)
+    writes+=1;if not ignore then hp=n end;return true
+end}
+mods.vcser_vehicle_spawn.match=function()return ambulance end
+mods.vcser_vehicle_spawn.snapshot=function()return {center={x=100,y=200,z=30},list={}} end
+cast.spawn_async=function(_,opts,cb)cb(medic)end
+vise.native.call=function(n,s,a,b,c,d,e,...)
+    if n=="ENTITY::GET_ENTITY_HEALTH" then return hp end
+    if n=="ENTITY::GET_ENTITY_MAX_HEALTH" then return 100 end
+    if n=="ENTITY::GET_ENTITY_COORDS" then return a==ambulance and ax or (a==medic and mx or 100),200,30 end
+    if n=="VISE::_CREATE_VEHICLE" then ax=130;mx=130;return 1 end
+    if n=="ENTITY::GET_ENTITY_MODEL" then return "model" end
+    if n=="VEHICLE::IS_VEHICLE_SEAT_FREE" then return not seated end
+    if n=="VEHICLE::GET_PED_IN_VEHICLE_SEAT" then return seated and medic or nil end
+    if n=="PED::SET_PED_INTO_VEHICLE" then seated=true end
+    if n=="PED::IS_PED_IN_ANY_VEHICLE" then return a==medic and seated end
+    if n=="VEHICLE::SET_VEHICLE_SIREN" then siren=b end
+    if n=="ENTITY::GET_ENTITY_SPEED" then return 0 end
+    if n=="TASK::TASK_VEHICLE_DRIVE_TO_COORD" then assert(seated);ax=108;mx=108 end
+    if n=="TASK::TASK_LEAVE_ANY_VEHICLE" then leaveCount+=1;seated=false end
+    if n=="TASK::TASK_FOLLOW_TO_OFFSET_OF_ENTITY" then mx=100 end
+    if n=="TASK::TASK_ENTER_VEHICLE" then assert(b==ambulance and d==-1);seated=true end
+    if n=="TASK::TASK_VEHICLE_DRIVE_WANDER" then assert(seated and not siren);departures+=1;ax=180 end
+    return call(n,s,a,b,c,d,e)
+end
+mods.world_nav.add_entity_blip=function(p,style)added+=1;return added end
+local med=(function() ${mod("medical")} end)()
+local function medical(cancel)
+    seated=false
+    local ctx={owner=owner,service={id="medical",price=250}}
+    med.begin(ctx)
+    local charged=false
+    for i=1,400 do
+        if charged then
+            if med.tick(ctx,.5) then break end
+        else
+            local ready,err=med.dispatch(ctx,.5)
+            if err then assert(not ready);break end
+            if ready then assert(hp==100);charged=true end
+        end
+        if cancel and not seated and ctx.ped and mx==100 then med.cancel(ctx) end
+        m.sync(ctx,.5,alive,function()return true end)
+        if ctx.phase=="care" and not ctx.cancelled then
+            assert(ctx.markers[ambulance] and ctx.markers[medic])
+        end
+    end
+    med.stop(ctx);m.clear(ctx)
+    return charged
+end
+assert(medical(false) and writes==1 and departures==1 and leaveCount==1)
+assert(not medical(false) and writes==1,"full health")
+hp=50;ignore=true
+assert(not medical(false) and writes==2 and departures==2,"failed heal")
+ignore=false
+assert(not medical(true) and writes==2 and departures==3,"cancelled")
 return "OK"
 `,"dispatch",true)
 console.log(await test())
