@@ -90,6 +90,11 @@ public:
         if(r.nonce!=nonce_||r.id<=last_||queue_.size()>=8)return false;
         queue_.push_back(r);last_=r.id;return true;
     }
+    void cancel(std::string_view nonce,unsigned id){
+        if(nonce!=nonce_||id==0||id>1000000000U)return;
+        last_=std::max(last_,id);
+        std::erase_if(queue_,[&](const Request& r){return r.id==id;});
+    }
     size_t pending()const{return queue_.size();}
     std::optional<Request> pop(){
         if(queue_.empty())return {};

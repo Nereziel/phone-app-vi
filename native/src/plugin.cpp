@@ -8,7 +8,7 @@
 namespace {
 using namespace vcser;
 const vise_host_api_v1* host=nullptr;
-vise_handle_t tick{}, hello_sub{}, profile_sub{};
+vise_handle_t tick{}, hello_sub{}, profile_sub{},cancel_sub{};
 Session session;
 constexpr uint64_t EXISTS=0xD1F0E9882BD42914ULL, IS_PED=0xD225B15A307E896EULL,
  IS_PLAYER=0x73934974EDACB3CBULL, MODEL=0x6DEF2C9A2589560CULL,
@@ -109,6 +109,9 @@ void VISE_CALL on_event(void*,vise_str_view_t name,vise_str_view_t payload){
         if(str(name)=="vcser:hello"){
             auto n=parse_hello(str(payload));if(n&&session.hello(*n))
                 emit("vcser:hello_reply","1|"+*n+"|"+(capability("natives")?"ok":"unavailable"));
+        }else if(str(name)=="vcser:cancel"){
+            auto f=fields<3>(str(payload));unsigned id=0;
+            if(f&&(*f)[0]=="1"&&number((*f)[2],id))session.cancel((*f)[1],id);
         }else if(str(name)=="vcser:profile"){
             auto r=parse_profile(str(payload));
             // Duplicate/stale or saturated requests are ignored: a timeout is
@@ -132,8 +135,10 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
     if(s!=VISE_OK){host=nullptr;return s;}
     s=api->subscribe_event(api->ctx,view("vcser:profile"),on_event,nullptr,&profile_sub);
     if(s!=VISE_OK){api->unsubscribe_event(api->ctx,hello_sub);host=nullptr;return s;}
-    s=api->register_tick(api->ctx,on_tick,nullptr,&tick);
+    s=api->subscribe_event(api->ctx,view("vcser:cancel"),on_event,nullptr,&cancel_sub);
     if(s!=VISE_OK){api->unsubscribe_event(api->ctx,profile_sub);api->unsubscribe_event(api->ctx,hello_sub);host=nullptr;return s;}
+    s=api->register_tick(api->ctx,on_tick,nullptr,&tick);
+    if(s!=VISE_OK){api->unsubscribe_event(api->ctx,cancel_sub);api->unsubscribe_event(api->ctx,profile_sub);api->unsubscribe_event(api->ctx,hello_sub);host=nullptr;return s;}
     *info={sizeof(*info),VISE_ABI_MAJOR,VISE_ABI_MINOR,view("Vice Services"),view("1.0.0"),view("Vice Services")};
     log(VISE_LOG_INFO,"Vice Services ASI initialized");
     return VISE_OK;
@@ -141,6 +146,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* api){
     if(!host||api!=host)return;
     api->unregister_tick(api->ctx,tick);
+    api->unsubscribe_event(api->ctx,cancel_sub);
     api->unsubscribe_event(api->ctx,profile_sub);
     api->unsubscribe_event(api->ctx,hello_sub);
     session=Session{};

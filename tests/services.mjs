@@ -34,7 +34,7 @@ local mods={
     world_nav={add_entity_blip=function(p,opts)added+=1;return added end,remove_blip=function(id)removed+=1 end},
 }
 local function require(k)return assert(mods[k],k)end
-${["location","markers","road","nearby","protection","equipment","order"].map(n=>fs.existsSync("scripts/lib/vcser_"+n+".luau")?"mods.vcser_"+n+"=(function()\n"+mod(n)+"\nend)()":"").join("\n")}
+${["location","markers","road","nearby","protection","equipment","order","actor","ai_policy"].map(n=>fs.existsSync("scripts/lib/vcser_"+n+".luau")?"mods.vcser_"+n+"=(function()\n"+mod(n)+"\nend)()":"").join("\n")}
 local ai=(function() ${mod("bodyguard_ai")} end)()
 local backup=(function() ${mod("backup_ai")} end)()
 local function order()
@@ -93,7 +93,7 @@ vise.native.call=function(n,s,a,b,x,y,z,out1,out2,...)
     if n=="TASK::TASK_GO_TO_COORD_ANY_MEANS" and a==guard then returnX=b end
     if n=="WEAPON::GET_BEST_PED_WEAPON" then return weaponReady and 0x5875B5DC or 0 end
     if n=="WEAPON::IS_WEAPON_VALID" or n=="WEAPON::HAS_PED_GOT_WEAPON" then return weaponReady end
-    if n=="ENTITY::GET_ENTITY_MAX_HEALTH" then return 100 end
+    if n=="ENTITY::GET_ENTITY_MAX_HEALTH" or n=="0x17CDB10CB8FF5BE9" then return 100 end
     if n=="ENTITY::GET_ENTITY_COORDS" and edge then
         if a==owner then return ownerOutside and 141 or 138,200,30 end
         if a==attacker then return outside and 141 or 139,200,30 end
@@ -345,7 +345,7 @@ mods.vcser_vehicle_spawn.snapshot=function()return {center={x=100,y=200,z=30},li
 cast.spawn_async=function(_,opts,cb)cb(medic)end
 vise.native.call=function(n,s,a,b,c,d,e,...)
     if n=="ENTITY::GET_ENTITY_HEALTH" then return hp end
-    if n=="ENTITY::GET_ENTITY_MAX_HEALTH" then return 100 end
+    if n=="ENTITY::GET_ENTITY_MAX_HEALTH" or n=="0x17CDB10CB8FF5BE9" then return 100 end
     if n=="ENTITY::GET_ENTITY_COORDS" then return a==ambulance and ax or (a==medic and mx or 100),200,30 end
     if n=="VISE::_CREATE_VEHICLE" then ax=130;mx=130;return 1 end
     if n=="ENTITY::GET_ENTITY_MODEL" then return "model" end
@@ -572,6 +572,12 @@ local function require(k)return assert(modules[k],k)end
 modules.vcser_order=(function()
 ${mod("order")}
 end)()
+modules.vcser_native_bridge=(function()
+${mod("native_bridge")}
+end)()
+local eventHandlers={}
+vise.events={on=function(n,fn)eventHandlers[n]=fn;return n end,off=function(n)eventHandlers[n]=nil end,
+    emit=function(n,p)if n=="vcser:hello" then eventHandlers["vcser:hello_reply"](p.."|ok") end end}
 modules.vcser_payments=(function()
 ${mod("payments")}
 end)()

@@ -3,6 +3,8 @@ local NPC = require("npc_director")
 local Nav = require("world_nav")
 local Location = require("vcser_location")
 local Protection = require("vcser_protection")
+local Actor = require("vcser_actor")
+local Policy = require("vcser_ai_policy")
 local Backup = {}
 Backup.radii = {"40 m", "60 m", "90 m"}
 local ZERO = string.rep("\0",16)
@@ -179,7 +181,13 @@ local function setup_member(ctx,result)
     if not Protection.align(link) then return false end
     if ctx.armed and not NPC.give_loadout(ped,NPC.LOADOUTS.POLICE_OFFICER) then return false end
     local post=ctx.posts[result.index]
-    table.insert(ctx.members,{ped=ped,post=post,index=result.index,command=99,
+    local profile
+    if ctx.bridge then
+        local reason
+        profile,reason=Actor.start(ctx.bridge,ped,ctx.models[(result.index-1)%#ctx.models+1],"backup")
+        if not profile then ctx.failure=reason;return false end
+    end
+    table.insert(ctx.members,{ped=ped,post=post,index=result.index,command=99,profile=profile,
         task=nil,target=nil,patrol_wait=0,goal=nil,goal_age=0})
     ctx.team_alive=#ctx.members
     return inside(ctx,pos(ped),0)
@@ -205,10 +213,16 @@ function Backup.dispatch(ctx,dt)
             if not alive(m.ped) or Location.of(m.ped)~=0 or not inside(ctx,pos(m.ped),0) then
                 return false,"Team not ready in zone"
             end
+            local profileReady=true
+            if ctx.bridge then
+                local ok,reason=Actor.poll(ctx.bridge,m.profile)
+                if ok==false then return false,reason end
+                profileReady=ok==true
+            end
             local key=ctx.armed and read("WEAPON::GET_BEST_PED_WEAPON","h,b,b->u32",m.ped,false,false) or nil
-            if not ctx.armed or (type(key)=="number" and key~=0 and key~=0x5595784F and
+            if profileReady and (not ctx.armed or (type(key)=="number" and key~=0 and key~=0x5595784F and
                 read("WEAPON::IS_WEAPON_VALID","u32->b",key)==true and
-                read("WEAPON::HAS_PED_GOT_WEAPON","h,u32,i32,b->b",m.ped,key,0,false)==true) then
+                read("WEAPON::HAS_PED_GOT_WEAPON","h,u32,i32,b->b",m.ped,key,0,false)==true)) then
                 ready=ready+1
             end
         end
@@ -335,9 +349,7 @@ function Backup.tick(ctx,dt)
         if alive(m.ped) then
             local p=entry.position
             local target
-            local hp=read("ENTITY::GET_ENTITY_HEALTH","h->i32",m.ped)
-            local maxHp=read("ENTITY::GET_ENTITY_MAX_HEALTH","h,b->i32",m.ped,false)
-            local injured=type(hp)=="number" and type(maxHp)=="number" and maxHp>0 and hp/maxHp<0.25
+            local injured=Policy.injured(m,Actor.ratio(m.ped))
             if not injured and inside(ctx,p,5) and Location.of(m.ped)==0 then
                 local available={}
                 for _,e in ipairs(enemies) do
@@ -403,6 +415,7 @@ function Backup.cancel(ctx)
     ctx.ai_status="Cancelling backup"
 end
 function Backup.stop(ctx)
+    for _,m in ipairs(ctx.members or {}) do Actor.cancel(ctx.bridge,m.profile) end
     if ctx.blip then Nav.remove_blip(ctx.blip); ctx.blip=nil end
     if ctx.cast then
         for _,ped in ipairs(ctx.cast:peds()) do

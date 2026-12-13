@@ -6,6 +6,8 @@ local VehicleSpawn = require("vcser_vehicle_spawn")
 local Location = require("vcser_location")
 local Protection = require("vcser_protection")
 local Gear = require("vcser_equipment")
+local Actor = require("vcser_actor")
+local Policy = require("vcser_ai_policy")
 local AI = {}
 AI.transports = {"Auto", "Car", "Motorcycle", "Scooter", "On foot"}
 -- Model keys from the VISE vehicle and ped catalogs. Scooter = mobility scooter.
@@ -173,7 +175,9 @@ local function setup_equipment(ctx)
     -- Optional, one-time partial armour fill, only within positive per-zone
     -- capacity reported by the game. Do not invent capacity or refill in combat.
     local caps={}
-    if ctx.gear and ctx.gear.armor then
+    if ctx.bridge then
+        -- ASI exclusively owns initial health and armor setup.
+    elseif ctx.gear and ctx.gear.armor then
         Gear.apply_armor(ctx.ped)
     elseif math.random()<ctx.armour_chance then
         local fraction=math.random(35,75)/100
@@ -223,6 +227,10 @@ local function update_equipment(ctx,dt)
 end
 
 local function equipment_ready(ctx)
+    if ctx.bridge then
+        local ok,reason=Actor.poll(ctx.bridge,ctx.profile)
+        if ok~=true then ctx.ai_status="Confirming protection profile";return false,reason end
+    end
     if ctx.gear and ctx.gear.rifle then
         local key,label=Gear.rifle(ctx.ped)
         if not key then
@@ -555,6 +563,10 @@ function AI.dispatch(ctx,dt)
     ctx.cast:tick(dt)
     if ctx.failure then return false,ctx.failure end
     update_equipment(ctx,dt)
+    if ctx.bridge and ctx.profile then
+        local ok,reason=Actor.poll(ctx.bridge,ctx.profile)
+        if ok==false then return false,reason end
+    end
     if ctx.gear and ctx.gear.rifle and ctx.gear_pending==false and ctx.weapon_confirmed==false then
         return false,"Requested rifle unavailable"
     end
@@ -643,6 +655,11 @@ function AI.dispatch(ctx,dt)
             end
             ctx.allied=sync_group(ctx,false)
             if not ctx.allied then return false,"Bodyguard alliance unavailable" end
+            if ctx.bridge then
+                local profile,reason=Actor.start(ctx.bridge,ctx.ped,ctx.model,ctx.gear and ctx.gear.id or "standard")
+                if not profile then return false,reason end
+                ctx.profile=profile
+            end
             setup_equipment(ctx)
             if exists(ctx.ride) and Location.of(ctx.owner)==0 and empty_driver(ctx.ride) and
                 string.lower(tostring(read("ENTITY::GET_ENTITY_MODEL","h->u64",ctx.ride)))==string.lower(ctx.spec.model) and
@@ -745,10 +762,7 @@ function AI.dispatch(ctx,dt)
 end
 
 local function health_ratio(ped)
-    local hp=read("ENTITY::GET_ENTITY_HEALTH","h->i32",ped)
-    local max=read("ENTITY::GET_ENTITY_MAX_HEALTH","h,b->i32",ped,false)
-    if type(hp)=="number" and type(max)=="number" and max>0 then return hp/max end
-    return 1
+    return Actor.ratio(ped)
 end
 local function next_task(ctx,name,status,fn,interval)
     if ctx.ai~=name or ctx.command_time>=(interval or 3) then
@@ -862,7 +876,7 @@ function AI.tick(ctx,dt)
         ctx.last_target=nil
         if ctx.mode~="hold" then ctx.allied=sync_group(ctx,true) end
     end
-    if t and h<0.25 then
+    if t and Policy.injured(ctx,h) then
         ctx.last_target=t
         next_task(ctx,"retreat","Injured; retreating",function()
             if ctx.mode=="hold" and ctx.hold_point then
@@ -931,6 +945,7 @@ function AI.cancel(ctx)
     ctx.ai_status="Cancelling order"
 end
 function AI.stop(ctx)
+    Actor.cancel(ctx.bridge,ctx.profile)
     trace("cleanup; state="..tostring(ctx.ai))
     release_model(ctx)
     if ctx.ped and exists(ctx.ped) then

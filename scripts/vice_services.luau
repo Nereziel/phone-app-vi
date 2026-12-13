@@ -10,6 +10,8 @@ local Driver = require("vcser_chauffeur")
 local BackupAI = require("vcser_backup_ai")
 local Payments = require("vcser_payments")
 local Order = require("vcser_order")
+local Bridge = require("vcser_native_bridge")
+local nativeBridge=Bridge.new(vise.events)
 local PhoneInput = require("vcser_phone_input")
 local WorldNav = require("world_nav")
 local Markers = require("vcser_markers")
@@ -167,6 +169,7 @@ local function is_friendly(ped)
 end
 
 local function request(service, term, gear, option)
+    if not nativeBridge:ready() then notice("Install or restart vice_services.asi");return end
     if orders[service.id] then notice("Service already ordered"); return end
     -- Keep native spawn queues and before/after snapshots from overlapping.
     for _,other in pairs(orders) do
@@ -183,7 +186,7 @@ local function request(service, term, gear, option)
     end
     local ctx = { service = service, owner = owner, state = "dispatch", remaining = quote.duration,
         price = quote.price, duration = quote.duration, gear = quote.gear,
-        transport = quote.transport, is_friendly = is_friendly,
+        transport = quote.transport, is_friendly = is_friendly, bridge=nativeBridge,
         guard = function() return orders.bodyguard end }
     orders[service.id] = ctx
     focus_id = service.id; page = "detail"
@@ -250,11 +253,12 @@ local function rebuild()
         local owner=player()
         local interior=owner and Location.of(owner)
         local outside=interior==0
-        local available=interior~=nil and (outside or service.id=="bodyguard")
+        local pluginReady=nativeBridge:ready()
+        local available=pluginReady and interior~=nil and (outside or service.id=="bodyguard")
         local diagnostic=service.id=="bodyguard" and CONFIG.bodyguard_diagnostic
         local quote,why=Order.quote(service,term_index,gear_index,transport_index)
         if not available then
-            table.insert(rows,{kind="info",label=interior and (service.oneShot and "Wait outside near a road" or service.id=="chauffeur" and "Park outside first" or "Backup needs an outdoor zone") or "Location unavailable"})
+            table.insert(rows,{kind="info",label=not pluginReady and "ASI unavailable - install plugin" or interior and (service.oneShot and "Wait outside near a road" or service.id=="chauffeur" and "Park outside first" or "Backup needs an outdoor zone") or "Location unavailable"})
         elseif diagnostic then
             table.insert(rows,{kind="info",label="Free pedestrian test"})
         else
@@ -432,6 +436,7 @@ end
 
 vise.on_tick(function(dt)
     dt = math.clamp(dt or 0, 0, 0.5)
+    nativeBridge:tick(dt)
     local can_phone = phone_available()
     local phone_open = can_phone and vise.gameui.phone.is_open()
     if can_phone and vise.native.available() and not tile_id then
@@ -525,5 +530,6 @@ vise.on_unload(function()
             finish(orders[service.id],"Service unloaded")
         end
     end
+    nativeBridge:close()
     if tile_id and phone_available() then vise.gameui.phone.app_remove(tile_id) end
 end)
