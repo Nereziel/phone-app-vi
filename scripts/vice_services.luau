@@ -1,4 +1,4 @@
--- Vice Services v0.2 | VISE Luau
+-- Vice Services v0.3 | VISE Luau
 -- Install: copy the repository scripts/ tree into <runner>/scripts/.
 -- Requires the upstream phone_app, npc_director and world_nav modules.
 -- Set enable_overlay = true in vise.ini. Native gameplay is not needed to load.
@@ -7,12 +7,14 @@ local PhoneApp = require("phone_app")
 local BodyguardAI = require("bodyguard_ai")
 
 local CONFIG = {
-    -- Private security bodyguard from the VISE ped catalog.
-    model = "0x4C526F3BBA2D8444",
+    -- Nil chooses a random validated private-security model. A model name or
+    -- a 64-bit model key fixes the roster to that model instead.
+    model = nil,
     price = 500,
     duration = 600, -- seconds of active script time
     wallet = 0x96F2DE61,
-    armed = true, -- documented VISE police loadout; not a custom uniform
+    armed = true, -- keep suitable personal weapons or request standard loadout
+    armour_chance = 0.6, -- chance to supplement existing supported armour zones
     icon_path = "examples/ui_kit_examples/icon_pin.png",
     fallback_icon = "0x6FC7906F07CE87BA", -- known stock Settings asset
 }
@@ -168,6 +170,15 @@ local function rebuild()
     elseif order then
         table.insert(rows, { kind = "header", label = "Current order" })
         table.insert(rows, {kind = "info", label = order.ai_status or "Preparing service"})
+        if order.guard_name then
+            table.insert(rows, {kind = "info", label = order.guard_name})
+        end
+        if order.weapon_name then
+            table.insert(rows, {kind = "info", label = "Weapon: " .. order.weapon_name})
+        end
+        if order.armour_total ~= nil then
+            table.insert(rows, {kind = "info", label = "Armour: " .. tostring(order.armour_total)})
+        end
         if order.actual_transport then
             table.insert(rows, {kind = "info", label = "Arrival: " .. order.actual_transport})
             if order.vehicle_name then
