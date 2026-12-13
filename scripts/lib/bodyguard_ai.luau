@@ -112,7 +112,7 @@ end
 local function nearest_vehicle(p,model,radius)
     local ok,h = call("VEHICLE::GET_CLOSEST_VEHICLE","v3,f32,u64,i32->h",
         p.x,p.y,p.z,radius,model,0)
-    if not ok or not valid(h) and type(h) ~= "string" then return nil,false end
+    if not ok or type(h) ~= "string" or #h ~= 16 then return nil,false end
     if not valid(h) then return nil,true end
     if exists(h) then return h,true end
     return nil,false
@@ -202,6 +202,8 @@ function AI.begin(ctx,config)
     ctx.cast=NPC.Director.new({default_cleanup_mode="release",auto_cleanup_on_unload=false,
         prune_dead_on_tick=false})
     ctx.elapsed=0
+    ctx.phase_time=0
+    ctx.command_time=0
     ctx.scan_timer=0
     ctx.last_target=nil
     local transport=ctx.transport or "Auto"
@@ -246,6 +248,7 @@ function AI.dispatch(ctx,dt)
     if ctx.failure then return false,ctx.failure end
     if not alive(ctx.owner) then return false,"Customer unavailable" end
     if ctx.cancelled then
+        ctx.ai_status="Cancelling order"
         -- Let accepted asynchronous requests settle before releasing resources.
         if ctx.ai=="wait_vehicle" or ctx.ai=="spawn_ped" then
             -- Continue polling below, but never start a fresh service.
@@ -331,8 +334,8 @@ function AI.dispatch(ctx,dt)
         if not alive(ctx.ped) then return false,"Bodyguard lost before arrival" end
         local d=distance(pos(ctx.ped),p)
         if d<=5 and not vehicle_of(ctx.ped) and not vehicle_of(ctx.owner) then
+            if not follow(ctx.ped,ctx.owner,false) then return false,"Follow task unavailable" end
             state(ctx,"follow","Protection active")
-            follow(ctx.ped,ctx.owner,false)
             return true
         end
         -- If the customer is in a stationary vehicle, try boarding a free seat.
@@ -492,9 +495,12 @@ end
 function AI.stop(ctx)
     release_model(ctx)
     if ctx.ped and exists(ctx.ped) then
-        if is_driver(ctx.ped,ctx.ride) then brake(ctx) end
-        -- Clear our own tasks; hand NPC and vehicle back to the world.
-        NPC.clear_tasks(ctx.ped,false)
+        if is_driver(ctx.ped,ctx.ride) then
+            brake(ctx)
+        elseif not vehicle_of(ctx.ped) then
+            NPC.clear_tasks(ctx.ped,false)
+        end
+        -- Hand NPC and vehicle back to the world without forcing an exit.
     end
     if ctx.cast then ctx.cast:cleanup("release") end
     release_vehicle(ctx)
