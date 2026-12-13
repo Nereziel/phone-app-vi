@@ -1,5 +1,5 @@
 -- Vice Services v0.2 | VISE Luau
--- Install: copy to <runner>/scripts/vice_services.luau.
+-- Install: copy the repository scripts/ tree into <runner>/scripts/.
 -- Requires the upstream phone_app, npc_director and world_nav modules.
 -- Set enable_overlay = true in vise.ini. Native gameplay is not needed to load.
 -- All native calls are made from the script tick (or cleanup during unload).
@@ -170,6 +170,9 @@ local function rebuild()
         table.insert(rows, {kind = "info", label = order.ai_status or "Preparing service"})
         if order.actual_transport then
             table.insert(rows, {kind = "info", label = "Arrival: " .. order.actual_transport})
+            if order.vehicle_name then
+                table.insert(rows, {kind = "info", label = order.vehicle_name})
+            end
         end
         if order.state == "dispatch" then
             if not order.cancelled then
@@ -246,7 +249,6 @@ vise.on_tick(function(dt)
     end
 
     if vise.native.available() then
-        advance(dt)
         if pending_action then
             local cmd = pending_action; pending_action = nil
             if cmd.kind == "hire" then request(cmd.service, cmd.transport)
@@ -256,6 +258,7 @@ vise.on_tick(function(dt)
                 order.service.set_mode(order,cmd.mode); dirty = true
             elseif cmd.kind == "dismiss" and order and order.state == "active" then finish(order.service.label .. " dismissed") end
         end
+        advance(dt)
         refresh = refresh - dt
         if refresh <= 0 then
             refresh = 1
