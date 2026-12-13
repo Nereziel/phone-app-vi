@@ -1,6 +1,6 @@
 # Vice Services
 
-A VISE Luau phone app for on-demand paid NPC services. Version 0.2 adds a bodyguard dispatcher and a reactive companion state machine.
+A VISE Luau phone app for on-demand paid NPC services. Version 0.3 includes a bodyguard dispatcher, reactive companion AI, and randomized security personnel.
 
 ## Installation
 
@@ -27,6 +27,15 @@ Open the in-game phone and select Vice Services. Use the phone toolkit's keyboar
 
 Auto selects the category and a random starting model from its pool. Manual selection fixes the category but still varies the model. Vehicle models are checked through VISE. A road node is chosen away from the customer; if no usable vehicle/road is found, the dispatcher attempts a pedestrian arrival. Arrival can be cancelled before payment. The app displays the selected model and current AI state.
 
+## Bodyguard appearance and gear
+
+Each order randomly starts from a curated roster of eight private-security and security-guard models, including three female variants. Before dispatch, VISE checks that the model is a valid ped in the running build. Set `CONFIG.model` to a specific model name or 64-bit key to disable random appearance. Clothing comes from the chosen model; individual clothing presets are not forced.
+
+- Suitable existing pistols or SMGs are retained when ownership is confirmed. Otherwise the app requests the documented `lo_police_officer` collection. That collection has been observed to yield the Klose K17. The phone reports the best weapon read back from the ped, not a guessed grant.
+- A 60% chance of one-time armour supplementation uses 35–75% of each supported zone's reported capacity, never reducing existing armour. No armour is added if the model reports no usable capacity. Armour is not replenished in combat.
+- Individual weapon grants are not randomized yet: the supplied weapon keys identify items, not the asynchronous grant protocol or weapon collections. Different native model equipment may produce different weapons.
+- Appearance, weapon and current armour value are shown on the order page. Unknown equipment is reported as unconfirmed.
+
 ## Behavior
 
 - Dispatch, approach, park, exit, walk to customer, follow, catch up, protect, retreat, wait and passenger states.
@@ -36,10 +45,10 @@ Auto selects the category and a random starting model from its pool. Manual sele
 - Low-health retreat from confirmed threats.
 - No invincibility, forced player vehicle entry, or global hostility changes.
 
-The service interface is independent of the phone UI. Configuration for price, duration, bodyguard model and loadout is in `scripts/vice_services.luau`. Arrival model pools and AI logic are in `scripts/lib/bodyguard_ai.luau`.
+The service interface is independent of the phone UI. Configuration for price, duration, optional fixed bodyguard model, loadout and armour chance is in `scripts/vice_services.luau`. Arrival model pools, personnel roster, weapon-name lookup and AI logic are in `scripts/lib/bodyguard_ai.luau`.
 
 ## Compatibility and limitations
 
-Targeted at the VISE 1.0.2.1 native ABI and current phone toolkit. The implementation uses documented model keys, script-tick native calls and aligned buffers. The full in-game behavior has not been tested. Routing, two-wheel driving, boarding and task semantics need runtime verification. The scooter is a mobility scooter, not a confirmed stand-up kick scooter. Threat detection is a bounded closest-ped scan, not a complete entity enumeration. Vehicle creation is asynchronous and returns no entity handle, so the dispatcher uses a model/position match after a precheck; ownership and late spawn cleanup cannot be guaranteed. Unused vehicles are released rather than deleted. The phone content is an overlay.
+Targeted at the VISE 1.0.2.1 native ABI and current phone toolkit. The implementation uses documented model keys, script-tick native calls and aligned buffers. The full in-game behavior has not been tested. Routing, two-wheel driving, boarding, model appearance, gear acquisition and armour semantics need runtime verification. The scooter is a mobility scooter, not a confirmed stand-up kick scooter. Threat detection is a bounded closest-ped scan, not a complete entity enumeration. Vehicle creation is asynchronous and returns no entity handle, so the dispatcher uses a model/position match after a precheck; ownership and late spawn cleanup cannot be guaranteed. Unused vehicles are released rather than deleted. The phone content is an overlay.
 
 Upstream documentation: https://github.com/letilav0/VISE
