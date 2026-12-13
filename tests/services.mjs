@@ -75,6 +75,8 @@ local hpNow,source,inFight=100,nil,true
 local incoming=false
 local wanted,cop,attitude,busy=0,false,3,false
 local ownerOutside,edge=false,false
+local guardX,customerX,returnX=nil,nil,nil
+local injuredMember,weaponReady=nil,false
 local hitFlag,melee,registered,outside=false,nil,nil,false
 local otherAttacker=string.rep("r",16)
 local second=string.rep("s",16)
@@ -84,6 +86,14 @@ mods.npc_director.set_combat_target=function(p,t)assert(p==guard and t==attacker
 mods.npc_director.give_loadout=function()return true end
 cast.cleanup=function()end
 vise.native.call=function(n,s,a,b,x,y,z,out1,out2,...)
+    if n=="ENTITY::GET_ENTITY_COORDS" then
+        if a==guard and guardX then return guardX,200,30 end
+        if a==owner and customerX then return customerX,200,30 end
+    end
+    if n=="TASK::TASK_GO_TO_COORD_ANY_MEANS" and a==guard then returnX=b end
+    if n=="WEAPON::GET_BEST_PED_WEAPON" then return weaponReady and 0x5875B5DC or 0 end
+    if n=="WEAPON::IS_WEAPON_VALID" or n=="WEAPON::HAS_PED_GOT_WEAPON" then return weaponReady end
+    if n=="ENTITY::GET_ENTITY_MAX_HEALTH" then return 100 end
     if n=="ENTITY::GET_ENTITY_COORDS" and edge then
         if a==owner then return ownerOutside and 141 or 138,200,30 end
         if a==attacker then return outside and 141 or 139,200,30 end
@@ -98,7 +108,7 @@ vise.native.call=function(n,s,a,b,x,y,z,out1,out2,...)
     if n=="ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY" then return a==owner and hitFlag and b==attacker end
     if n=="PED::GET_MELEE_TARGET_FOR_PED" and a==attacker and incoming then return owner end
     if n=="PED::GET_MELEE_TARGET_FOR_PED" and a==owner then return melee end
-    if n=="ENTITY::GET_ENTITY_HEALTH" then return a==owner and hpNow or 100 end
+    if n=="ENTITY::GET_ENTITY_HEALTH" then return a==owner and hpNow or (a==injuredMember and 20 or 100) end
     if n=="ENTITY::_GET_ENTITY_MOST_RECENT_DAMAGER" then return source end
     if n=="ENTITY::IS_ENTITY_A_PED" then return true end
     if n=="PED::_ARE_BOTH_PEDS_IN_SAME_BUDDY_GROUP" then return buddy end
@@ -142,7 +152,13 @@ inFight=false;c.last_target=owner;target=nil;sample=0;candidates={owner,ally,ali
 ai.tick(c,5)
 ai.tick(c,.6);assert(not target and not c.last_target and joined,"resume party after danger")
 ai.set_mode(c,"hold");assert(not joined and not mode and not buddy and pairBlock)
-ai.set_mode(c,"follow");assert(joined and buddy and mode and adds==2)
+assert(c.hold_point and c.hold_point.x==100,"remember hold position")
+guardX=110;customerX=400;returnX=nil;sample=0
+assert(not ai.tick(c,.6) and c.ai=="return_post" and returnX==100,"return to fixed post")
+assert(c.lost_time==0,"held guard must not expire for player separation")
+guardX=100;ai.tick(c,.6);assert(c.ai=="hold","stand at post")
+guardX=nil;customerX=nil
+ai.set_mode(c,"follow");assert(joined and buddy and mode and adds==2 and not c.hold_point)
 local savedParty=party
 party=nil;joined=false;home=8;group=7;sample=0
 ai.tick(c,2.1);assert(group==42 and home==42 and not joined and not damage)
@@ -167,6 +183,18 @@ incoming=false;target=nil;candidates={};ai.tick(c,4)
 allyRelation=5
 ai.tick(c,2.1);assert(group==11 and home==11 and buddy,"hostile ally faction must fall back")
 ai.stop(c);assert(group==7 and home==8 and damage and not joined and not mode and not pairBlock and not buddy,"restore original group")
+local equipment={owner=owner,ped=guard,cast=cast,ai="walk",mode="follow",armed=true,
+    allied=true,group_timer=99,elapsed=0,phase_time=0,command_time=99,scan_timer=0,
+    gear_pending=true,gear_elapsed=0,gear_poll=0,loadout_name="Standard loadout"}
+local ready,why=ai.dispatch(equipment,.5)
+assert(not ready and not why and equipment.ai_status=="Confirming equipment","no activation before equipment")
+weaponReady=true
+ready,why=ai.dispatch(equipment,.5)
+assert(ready and not why and equipment.weapon_confirmed,"activate after confirmed weapon")
+weaponReady=false
+equipment.ai="walk";equipment.gear_pending=true;equipment.gear_elapsed=30;equipment.gear_poll=2
+ready,why=ai.dispatch(equipment,.5)
+assert(not ready and why=="Bodyguard weapon unavailable","failed weapon grant must not charge")
 local center={x=100,y=200,z=30}
 local function patrolMember(ped)
     return {ped=ped,post=center,goal=center,command=99,patrol_wait=0}
@@ -213,6 +241,10 @@ ownerOutside=true;sent={};backup.tick(zone,.02)
 assert(not zone.members[1].target,"customer left zone")
 sample=0;attitude=5;backup.tick(zone,.16);assert(not next(sent),"no proactive orders for absent customer")
 ownerOutside=false;sample=0;backup.tick(zone,.16);assert(sent[second]==attacker,"hostile on return")
+injuredMember=squad;sent={};sample=0;backup.tick(zone,.7)
+assert(not zone.members[1].target and zone.members[1].task=="retreat_wait","injured member withdraws")
+assert(zone.members[2].target==attacker,"other member maintains defense")
+injuredMember=nil
 attitude=3;edge=false
 vise.native.call=call
 local m=mods.vcser_markers
@@ -355,3 +387,85 @@ assert(not medical(true) and writes==2 and departures==3,"cancelled")
 return "OK"
 `,"dispatch",true)
 console.log(await test())
+
+// Exercise the real managed-array decoder, rather than the dispatch mock.
+const snapshots = state.loadstring(`
+local owner=string.rep("p",16)
+local old=string.rep("a",16)
+local fresh=string.rep("b",16)
+local third=string.rep("c",16)
+local handles={old}
+local overrideCount=nil
+local high=0
+local legacy=false
+local unreadable=false
+local failNative=false
+local calls=0
+local function make(size)
+    if unreadable then return nil end
+    local b=buffer.create(size)
+    if legacy then
+        buffer.writeu32(b,8,1)
+        buffer.writeu32(b,12,32)
+        buffer.writeu32(b,16,16)
+    else
+        buffer.writeu32(b,16,overrideCount or #handles)
+        buffer.writeu32(b,20,high)
+    end
+    for i,h in ipairs(handles) do
+        if 0x28+i*16<=size then buffer.writestring(b,0x28+(i-1)*16,h) end
+    end
+    return b
+end
+local vise={native={
+    handle_valid=function(h)return type(h)=="string" and #h==16 end,
+    call=function(n,s,a,b,c)
+        if n=="PED::GET_PED_NEARBY_VEHICLES" or n=="PED::GET_PED_NEARBY_PEDS" then
+            calls+=1
+            if failNative then error("simulated failure") end
+            buffer.writeu32(b,0,0x20000)
+            return
+        end
+        if n=="ENTITY::DOES_ENTITY_EXIST" then return true end
+        if n=="ENTITY::GET_ENTITY_COORDS" then return a==owner and 0 or a==old and 15 or 30,0,0 end
+        if n=="ENTITY::GET_ENTITY_MODEL" then return "0x0000000000000001" end
+        if n=="VEHICLE::IS_VEHICLE_SEAT_FREE" then return true end
+        return false
+    end
+},memory={read=function(_,size)return make(size)end},log=function()end}
+local modules={}
+local function require(k)return assert(modules[k],k)end
+modules.vcser_nearby=(function()
+${mod("nearby")}
+end)()
+local near=modules.vcser_nearby
+local spawn=(function()
+${mod("vehicle_spawn")}
+end)()
+local before=assert(spawn.snapshot(owner))
+assert(before.handles[old] and #before.list==1)
+handles={old,fresh}
+local after=assert(spawn.snapshot(owner))
+local point={x=30,y=0,z=0}
+assert(spawn.match(before,after,point,"0x0000000000000001")==fresh,"new unique vehicle")
+assert(not spawn.match(after,after,point,"0x0000000000000001"),"ignore old handle")
+handles={old,fresh,third}
+local candidate,reason=spawn.match(before,assert(spawn.snapshot(owner)),point,"0x0000000000000001")
+assert(not candidate and reason=="Ambiguous new vehicles")
+handles={}
+assert(#assert(near.copy(owner,"ped"))==0,"empty list")
+overrideCount=33;assert(not near.copy(owner,"vehicle"));overrideCount=nil
+high=1;assert(not near.copy(owner,"vehicle"));high=0
+legacy=true;assert(not near.copy(owner,"vehicle"));legacy=false
+handles={old,old};assert(not near.copy(owner,"vehicle"),"duplicate handles")
+handles={string.rep(string.char(255),16)};assert(not near.copy(owner,"vehicle"),"invalid handle lanes")
+handles={};for i=1,32 do handles[i]=string.rep(string.char(i),16)end
+local list,full=near.copy(owner,"vehicle")
+assert(list and full and #list==32)
+assert(not spawn.snapshot(owner),"saturated list cannot prove new vehicle")
+unreadable=true;assert(not near.copy(owner,"ped"));unreadable=false
+failNative=true;assert(not near.copy(owner,"ped"))
+local prev=calls;assert(not near.copy(owner,"ped") and calls==prev,"fault quarantine")
+return "Snapshot regression OK"
+`,"snapshots",true)
+console.log(await snapshots())
