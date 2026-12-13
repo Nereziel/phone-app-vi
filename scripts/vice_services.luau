@@ -11,6 +11,7 @@ local BackupAI = require("vcser_backup_ai")
 local Payments = require("vcser_payments")
 local Order = require("vcser_order")
 local Manager = require("vcser_service_manager")
+local Nearby = require("vcser_nearby")
 local Bridge = require("vcser_native_bridge")
 local nativeBridge=Bridge.new(vise.events)
 local PhoneInput = require("vcser_phone_input")
@@ -103,6 +104,7 @@ local backup = {
     cancel = BackupAI.cancel,
     relocate = BackupAI.relocate,
     replace_begin=BackupAI.replace_begin, replace_step=BackupAI.replace_step, replace_abort=BackupAI.replace_abort,
+    replace_drain=BackupAI.replace_drain,
 }
 table.insert(services, bodyguard)
 table.insert(services, backup)
@@ -371,6 +373,7 @@ end
 vise.on_tick(function(dt)
     dt = math.clamp(dt or 0, 0, 0.5)
     nativeBridge:tick(dt)
+    Nearby.begin_tick()
     local can_phone = phone_available()
     local phone_open = can_phone and vise.gameui.phone.is_open()
     if can_phone and vise.native.available() and not tile_id then

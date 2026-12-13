@@ -56,7 +56,11 @@ function Manager:request(service,quote,diagnostic)
     return ctx
 end
 function Manager:replacement_failed(ctx,reason)
-    if ctx.service.id=="backup" and not ctx.cancelled and (ctx.team_alive or 0)>0 and ctx.service.replace_abort then
+    if ctx.pending and ctx.service.replace_drain then
+        ctx.replacement_failure=reason;ctx.drain_age=0
+        ctx.ai_status="Finishing pending spawn";return
+    end
+    if ctx.service.id=="backup" and not ctx.cancelled and reason~="Patrol alliance lost" and (ctx.team_alive or 0)>0 and ctx.service.replace_abort then
         local ok,err=pcall(ctx.service.replace_abort,ctx)
         if ok and Contract.ready(ctx) then
             ctx.replacement_started=nil;ctx.loss_index=nil
@@ -94,6 +98,16 @@ function Manager:start_replacement(ctx)
 end
 function Manager:advance_replacement(ctx,dt)
     Contract.advance(ctx,dt)
+    if ctx.replacement_failure then
+        ctx.drain_age+=dt
+        local ok,done=pcall(ctx.service.replace_drain,ctx,dt)
+        if not ok or ctx.drain_age>18 then self:finish(ctx,"Replacement cleanup timed out");return end
+        if done then
+            local why=ctx.replacement_failure;ctx.replacement_failure=nil
+            self:replacement_failed(ctx,why)
+        end
+        return
+    end
     if not ctx.replacement_started then
         if ctx.cancelled then self:finish(ctx,"Replacement cancelled");return end
         if ctx.replacement_age>30 then self:replacement_failed(ctx,"Replacement wait timed out");return end

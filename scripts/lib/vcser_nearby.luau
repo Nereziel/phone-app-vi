@@ -62,4 +62,14 @@ function Nearby.copy(owner,kind)
     -- Do not retain the pointer or wait while reading a managed array.
     return list,count==LIMIT
 end
+-- Only pedestrian observations share the current tick's copy. Vehicle
+-- before/after snapshots must always be independent observations.
+local cache=nil
+function Nearby.begin_tick() cache={} end
+function Nearby.peds(owner)
+    if not cache or type(owner)~="string" then return Nearby.copy(owner,"ped") end
+    if not cache[owner] then cache[owner]=table.pack(Nearby.copy(owner,"ped")) end
+    local value=cache[owner]
+    return table.unpack(value,1,value.n)
+end
 return Nearby

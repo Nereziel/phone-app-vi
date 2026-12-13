@@ -116,7 +116,7 @@ local function finite(n)
     return type(n) == "number" and n == n and math.abs(n) < 1000000
 end
 local function choose_guard(config,gear)
-    local candidates=gear and gear.rifle and tactical_roster or roster
+    local candidates=gear and (gear.rifle or gear.armor) and tactical_roster or roster
     if type(config.model)=="string" and #config.model>0 then
         candidates={{model=config.model,label="Custom bodyguard"}}
     end
@@ -652,6 +652,10 @@ function AI.dispatch(ctx,dt)
                 foot_arrival(ctx)
                 return false
             end
+            if ctx.bridge then
+                local valid,why=Actor.check_model(ctx.ped,ctx.model)
+                if not valid then return false,why end
+            end
             NPC.clear_tasks(ctx.ped,false)
             if type(vise.joaat)=="function" then
                 local cop=vise.joaat("COP")%4294967296
@@ -886,12 +890,29 @@ function AI.tick(ctx,dt)
         if ctx.mode~="hold" then ctx.allied=sync_group(ctx,true) end
     end
     if t and injured then
+        if t~=ctx.last_target then ctx.command_time=999 end
         ctx.last_target=t
         next_task(ctx,"retreat","Injured; retreating",function()
             if ctx.mode=="hold" and ctx.hold_point then
                 local q=ctx.hold_point
                 return call("TASK::TASK_GO_TO_COORD_ANY_MEANS","h,v3,f32,h,b,u32,f32->",
                     ctx.ped,q.x,q.y,q.z,2.0,ZERO_HANDLE,false,0,1.5)
+            end
+            -- Prefer a reachable local recovery point over an uncontrolled chase/flee.
+            local enemy=pos(t)
+            local id=Location.of(ctx.ped)
+            if enemy and id~=nil then
+                local dx,dy=g.x-enemy.x,g.y-enemy.y
+                local length=math.sqrt(dx*dx+dy*dy)
+                if length>0.1 then
+                    local x,y,z=read("PATH::_FIND_CLOSEST_NAVMESH_POINT","v3,f32,i32->v3",g.x+dx/length*8,g.y+dy/length*8,g.z,4.0,0)
+                    if finite(x) and finite(y) and finite(z) and (x~=0 or y~=0 or z~=0) then
+                        local q={x=x,y=y,z=z}
+                        if distance(q,p)<=30 and distance(q,g)<=12 and math.abs(q.z-g.z)<3 and Location.at(q)==id then
+                            return call("TASK::TASK_GO_TO_COORD_ANY_MEANS","h,v3,f32,h,b,u32,f32->",ctx.ped,q.x,q.y,q.z,2.0,ZERO_HANDLE,false,0,1.5)
+                        end
+                    end
+                end
             end
             return NPC.set_flee_from_player(ctx.ped,t)
         end,4)
@@ -957,7 +978,7 @@ function AI.stop(ctx)
     Actor.cancel(ctx.bridge,ctx.profile)
     trace("cleanup; state="..tostring(ctx.ai))
     release_model(ctx)
-    if ctx.ped and exists(ctx.ped) then
+    if ctx.ped and Actor.loss(ctx.ped)=="alive" then
         if ctx.diagnostic then
             NPC.clear_tasks(ctx.ped,false)
         elseif is_driver(ctx.ped,ctx.ride) then

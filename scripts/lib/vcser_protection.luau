@@ -132,7 +132,7 @@ function Protection.scan(ctx)
     -- asking only for the closest ped. Remote team posts still need local probes.
     local playerList,full
     if s.wide and victim_allowed(ctx,ctx.owner,ownerPos) then
-        playerList,full=Nearby.copy(ctx.owner,"ped")
+        playerList,full=Nearby.peds(ctx.owner)
         s.playerListComplete=playerList~=nil and not full and #playerList>0
         if playerList then for _,h in ipairs(playerList) do add(h) end end
     elseif s.wide then

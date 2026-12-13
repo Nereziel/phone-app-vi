@@ -21,11 +21,17 @@ function Actor.ratio(ped)
     local max,hp=Actor.max_health(ped),read("ENTITY::GET_ENTITY_HEALTH","h->i32",ped)
     if type(max)=="number" and max>0 and type(hp)=="number" and hp>=0 then return math.clamp(hp/max,0,1) end
 end
+function Actor.check_model(ped,model)
+    if Actor.loss(ped)~="alive" or read("ENTITY::IS_ENTITY_A_PED","h->b",ped)~=true
+        or read("PED::IS_PED_A_PLAYER","h->b",ped)~=false then return false,"Actor unavailable" end
+    local actual=read("ENTITY::GET_ENTITY_MODEL","h->u64",ped)
+    if type(actual)~="string" or type(model)~="string" or string.lower(actual)~=string.lower(model) then return false,"Actor model mismatch" end
+    return true
+end
 function Actor.start(bridge,ped,model,package)
     if not bridge or not bridge:ready() then return nil,"ASI unavailable" end
-    if Actor.loss(ped)~="alive" then return nil,"Actor unavailable" end
-    local actual=read("ENTITY::GET_ENTITY_MODEL","h->u64",ped)
-    if type(actual)~="string" or type(model)~="string" or string.lower(actual)~=string.lower(model) then return nil,"Actor model mismatch" end
+    local valid,why=Actor.check_model(ped,model)
+    if not valid then return nil,why end
     local max,hp=Actor.max_health(ped),read("ENTITY::GET_ENTITY_HEALTH","h->i32",ped)
     if type(max)~="number" or type(hp)~="number" or max<=0 or max>10000 or hp<=0 or hp>max then return nil,"Actor health unavailable" end
     local factor=factors[package]

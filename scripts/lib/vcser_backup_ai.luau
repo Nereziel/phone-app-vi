@@ -177,6 +177,10 @@ local function setup_member(ctx,result,replacement)
     for _,member in ipairs(ctx.members) do
         if member.ped==ped then return false end
     end
+    if ctx.bridge then
+        local ok,why=Actor.check_model(ped,ctx.models[(result.index-1)%#ctx.models+1])
+        if not ok then ctx.failure=why;return false end
+    end
     local link={owner=ctx.owner,ped=ped}
     ctx.alliances[ped]=link
     if not Protection.align(link) then return false end
@@ -403,7 +407,7 @@ end
 function Backup.replace_begin(ctx,index)
     local at=nil
     for i,m in ipairs(ctx.members) do
-        if m.index==index and Actor.loss(m.ped)=="confirmed_dead" then at=i;break end
+        if m.index==index and m.loss_reported and Actor.loss(m.ped)~="alive" then at=i;break end
     end
     if not at then return false,"Lost member not confirmed" end
     local lost=table.remove(ctx.members,at)
@@ -419,9 +423,11 @@ function Backup.replace_abort(ctx)
     local m=ctx.replacement_member
     if m then Actor.cancel(ctx.bridge,m.profile) end
     local ped=ctx.replacement_ped
-    if ped and alive(ped) and ctx.alliances[ped] then
-        NPC.clear_tasks(ped,false)
-        Protection.restore(ctx.alliances[ped])
+    if ped and alive(ped) then
+        if ctx.alliances[ped] then
+            NPC.clear_tasks(ped,false)
+            Protection.restore(ctx.alliances[ped])
+        end
         call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS","h,b->",ped,false)
     end
     if ped then
@@ -431,6 +437,16 @@ function Backup.replace_abort(ctx)
     ctx.replacement_member=nil;ctx.replacement_ped=nil;ctx.spawn_result=nil
     ctx.failure=nil;ctx.loss_index=nil
     ctx.ai_status="Patrolling with reduced team"
+end
+function Backup.replace_drain(ctx,dt)
+    ctx.cast:tick(dt)
+    if ctx.pending then return false end
+    if ctx.spawn_result then
+        local ped=ctx.spawn_result.ped
+        if ped and ped~=ctx.owner and not (ctx.is_friendly and ctx.is_friendly(ped)) then ctx.replacement_ped=ped end
+        ctx.spawn_result=nil
+    end
+    return true
 end
 function Backup.replace_step(ctx,dt)
     ctx.replacement_elapsed=(ctx.replacement_elapsed or 0)+dt
@@ -445,7 +461,9 @@ function Backup.replace_step(ctx,dt)
     if ctx.replacement_elapsed>85 then return false,"Replacement arrival timed out" end
     if ctx.spawn_result then
         local result=ctx.spawn_result;ctx.spawn_result=nil
-        ctx.replacement_ped=result.ped
+        if result.ped and result.ped~=ctx.owner and not (ctx.is_friendly and ctx.is_friendly(result.ped)) then
+            ctx.replacement_ped=result.ped
+        end
         local m=setup_member(ctx,result,true)
         if not m then return false,ctx.failure or "Replacement member unavailable" end
         ctx.replacement_member=m

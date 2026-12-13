@@ -598,6 +598,7 @@ modules.vcser_phone_input={capture=noOp,is_capturing=function()return false end,
 modules.world_nav={tick=noOp}
 modules.vcser_markers={sync=noOp,clear=noOp}
 modules.vcser_location={of=function()return 0 end}
+modules.vcser_nearby={begin_tick=noOp}
 local function dispatch(c)
     if fail then return false,"Requested equipment unavailable" end
     return ready
