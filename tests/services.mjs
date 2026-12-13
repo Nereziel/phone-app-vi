@@ -37,7 +37,7 @@ local mods={
     world_nav={add_entity_blip=function(p,opts)added+=1;return added end,add_radius_blip=function()added+=1;return added end,remove_blip=function(id)removed+=1 end},
 }
 local function require(k)return assert(mods[k],k)end
-${["location","markers","road","nearby","protection","equipment","order","actor","ai_policy","ai_runtime","arrival"].map(n=>fs.existsSync("scripts/lib/vcser_"+n+".luau")?"mods.vcser_"+n+"=(function()\n"+mod(n)+"\nend)()":"").join("\n")}
+${["location","markers","road","nearby","protection","equipment","order","actor","ai_policy","ai_runtime","arrival","team_transport"].map(n=>fs.existsSync("scripts/lib/vcser_"+n+".luau")?"mods.vcser_"+n+"=(function()\n"+mod(n)+"\nend)()":"").join("\n")}
 local ai=(function() ${mod("bodyguard_ai")} end)()
 local backup=(function() ${mod("backup_ai")} end)()
 local function order()
@@ -54,7 +54,8 @@ local b={owner=owner};backup.begin(b,{})
 assert(not b.failure and b.zone_interior==12 and #b.posts==4,"indoor backup")
 for _,p in ipairs(b.posts) do assert(building(p.x,p.y,p.z)==12 and math.abs(p.z-30)<=1.8) end
 spawned=nil;backup.dispatch(b,.5)
-assert(spawned and distanceFromPlayer(spawned)>=32 and building(spawned.x,spawned.y,spawned.z)==0,"backup must approach from street")
+assert(vehicles==1 and not spawned,"backup must request vehicle before spawning team")
+vehicles=0
 added,removed=0,0
 local loc=mods.vcser_location
 assert(loc.together(owner,guard,{z=30},{z=30}))

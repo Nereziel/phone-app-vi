@@ -147,6 +147,7 @@ ${fs.existsSync("scripts/lib/vcser_arrival.luau")?"mods.vcser_arrival=(function(
 mods.vcser_actor=(function() ${mod("actor")} end)()
 mods.vcser_ai_policy=(function() ${mod("ai_policy")} end)()
 mods.vcser_ai_runtime=(function() ${mod("ai_runtime")} end)()
+${fs.existsSync("scripts/lib/vcser_team_transport.luau")?"mods.vcser_team_transport=(function()"+mod("team_transport")+" end)()":""}
 local Backup=(function() ${mod("backup_ai")} end)()
 local ctx={owner=owner,cast=cast,center=point,radius=60,team_size=4,armed=true,scan_timer=0,alliances={},
     posts={point,{x=120,y=200,z=30}},models={"0x0000000000000001"},
@@ -166,4 +167,127 @@ assert(ok and not why)
 assert(ctx.center==point and #ctx.members==2 and ctx.members[1].ped==survivor)
 assert(ctx.members[2].ped==fresh and ctx.members[2].index==1 and ctx.members[2].post==point)
 assert(not released[survivor])
+`)
+
+await run("Backup drives four members to an indoor order before readiness",`
+local function scenario(capacity,occupied,cancel)
+    local owner,car=string.rep("p",16),string.rep("v",16)
+    local zero=string.rep(string.char(0),16)
+    local center={x=100,y=200,z=30}
+    local coords={[owner]=center}
+    local seated,seatFor={},{}
+    local carModel,carSpeed,carGoal=nil,0,nil
+    local requests,spawns,drives,exits,releases=0,0,0,0,0
+    local pending,queued,walks=nil,nil,{}
+    local function interior(p)
+        if not p then return nil end
+        return (p.x-100)^2+(p.y-200)^2<23^2 and 12 or 0
+    end
+    local function pos(h) return seated[seatFor[h] or -9]==h and coords[car] or coords[h] end
+    local function distance(a,b)return math.sqrt((a.x-b.x)^2+(a.y-b.y)^2+(a.z-b.z)^2)end
+    local vise={native={handle_valid=function(h)return type(h)=="string" and #h==16 and h~=zero end,
+        call=function(n,s,a,b,c,d,e,f,g,h,...)
+            if n=="ENTITY::DOES_ENTITY_EXIST" then return coords[a]~=nil end
+            if n=="PED::IS_PED_DEAD_OR_DYING" then return false end
+            if n=="ENTITY::GET_ENTITY_COORDS" then local q=pos(a);return q.x,q.y,q.z end
+            if n=="ENTITY::GET_ENTITY_MODEL" then return a==car and carModel or "0x0000000000000001" end
+            if n=="ENTITY::GET_ENTITY_SPEED" then return carSpeed end
+            if n=="INTERIOR::GET_INTERIOR_FROM_ENTITY" then return interior(pos(a)) end
+            if n=="INTERIOR::GET_INTERIOR_AT_COORDS" then return interior({x=a,y=b,z=c}) end
+            if n=="PATH::_FIND_CLOSEST_NAVMESH_POINT" then return a,b,c end
+            if n=="PATH::GET_CLOSEST_VEHICLE_NODE_WITH_HEADING" then
+                buffer.writef32(d,0,a);buffer.writef32(d,4,b);buffer.writef32(d,8,c);buffer.writef32(e,0,0);return true
+            end
+            if n=="PED::GET_CLOSEST_PED" then return false end
+            if n=="STREAMING::IS_MODEL_A_PED" or n=="STREAMING::IS_MODEL_A_VEHICLE" or n=="STREAMING::HAS_MODEL_LOADED" then return true end
+            if n=="VISE::_CREATE_VEHICLE" then
+                requests+=1;carModel=a;pending={x=b,y=c,z=d}
+                assert(distance(pending,center)>=32 and interior(pending)==0,"distant outdoor vehicle")
+                return 1
+            end
+            if n=="VEHICLE::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS" then return capacity end
+            if n=="VEHICLE::IS_VEHICLE_SEAT_FREE" then return seated[b]==nil and not (occupied and b==1) end
+            if n=="VEHICLE::GET_PED_IN_VEHICLE_SEAT" then return seated[b] or zero end
+            if n=="PED::SET_PED_INTO_VEHICLE" then
+                assert(b==car and carSpeed<.8 and seated[c]==nil and not (occupied and c==1),"seat safety")
+                seated[c]=a;seatFor[a]=c;return
+            end
+            if n=="PED::IS_PED_IN_ANY_VEHICLE" then return seatFor[a]~=nil end
+            if n=="PED::GET_VEHICLE_PED_IS_USING" then return seatFor[a]~=nil and car or zero end
+            if n=="TASK::TASK_VEHICLE_DRIVE_TO_COORD" then
+                assert(a==seated[-1] and b==car and seated[0] and seated[1] and seated[2],"all four seated before driving")
+                drives+=1;carGoal={x=c,y=d,z=e};assert(interior(carGoal)==0 and distance(carGoal,coords[car])>=12,"drive to distinct outdoor destination")
+                carSpeed=8;return
+            end
+            if n=="TASK::TASK_VEHICLE_TEMP_ACTION" then carSpeed=0;return end
+            if n=="TASK::TASK_LEAVE_ANY_VEHICLE" then
+                assert(carSpeed<.8 and seatFor[a]~=nil,"only exit stopped car")
+                local seat=seatFor[a];seatFor[a]=nil;seated[seat]=nil;coords[a]=coords[car];exits+=1;return
+            end
+            if n=="TASK::TASK_GO_TO_COORD_ANY_MEANS" then
+                assert(not seatFor[a] and exits==4,"no walking until team exits")
+                walks[a]={x=b,y=c,z=d};return
+            end
+            if n=="ENTITY::SET_VEHICLE_AS_NO_LONGER_NEEDED" then releases+=1;return end
+            if n=="WEAPON::GET_BEST_PED_WEAPON" then return 0x5875B5DC end
+            if n=="WEAPON::IS_WEAPON_VALID" or n=="WEAPON::HAS_PED_GOT_WEAPON" then return true end
+        end},log=function()end}
+    local cast={spawn_async=function(_,opts,cb)
+        assert(coords[car] and requests==1,"vehicle exists before personnel")
+        spawns+=1
+        local ped=string.rep(string.char(64+spawns),16)
+        coords[ped]={x=opts.x,y=opts.y,z=opts.z}
+        assert(interior(coords[ped])==0 and distance(coords[ped],coords[car])<=9,"spawn beside vehicle")
+        queued={cb=cb,ped=ped}
+    end,tick=function()
+        if queued then local q=queued;queued=nil;q.cb(q.ped,nil) end
+    end, peds=function()local list={} for p in pairs(coords)do if p~=owner and p~=car then table.insert(list,p)end end return list end,
+    cleanup=function()end}
+    local noop=function()end
+    local mods={npc_director={Director={new=function()return cast end},resolve_model_hash=function()return "0x0000000000000001" end,give_loadout=function()return true end,LOADOUTS={POLICE_OFFICER=1},clear_tasks=noop},
+        world_nav={add_radius_blip=function()return 1 end,remove_blip=noop},vcser_nearby={
+            available=function()return true end,valid=function(h)return type(h)=="string" and #h==16 and h~=zero end,
+            copy=function()return coords[car] and {car} or {},false end},
+        vcser_protection={align=function()return true end,poll=function()return false end,restore=noop}}
+    local function require(k)return assert(mods[k],k)end
+    ${["location","vehicle_spawn","road","arrival","actor","ai_policy","ai_runtime","team_transport"].map(n=>fs.existsSync("scripts/lib/vcser_"+n+".luau")?"mods.vcser_"+n+"=(function()"+mod(n)+" end)()":"").join("\n")}
+    local Backup=(function() ${mod("backup_ai")} end)()
+    local ctx={owner=owner,transport="60 m"}
+    Backup.begin(ctx,{})
+    assert(not ctx.failure and ctx.zone_interior==12)
+    local function step(dt)return Backup.dispatch(ctx,dt or .5) end
+    local ok,why=step()
+    assert(not ok and not why and requests==1 and spawns==0,"vehicle must be requested first")
+    if cancel then Backup.cancel(ctx);ok,why=step();assert(not ok and not why,"accepted create must drain") end
+    coords[car]=pending
+    for i=1,16 do
+        ok,why=step()
+        if why or drives>0 then break end
+        assert(not ok,"not ready before vehicle trip")
+    end
+    if cancel then assert(why and spawns==0 and drives==0);Backup.stop(ctx);assert(releases==1);return end
+    if capacity<3 or occupied then assert(why and spawns==0 and drives==0,"reject unsuitable vehicle");Backup.stop(ctx);assert(releases==1);return end
+    assert(not why and drives==1 and spawns==4 and not ok,"four members drive together")
+    ok,why=step();assert(not ok and not why and exits==0,"no exit during travel")
+    coords[car]=carGoal
+    for i=1,10 do
+        ok,why=step()
+        assert(not ok and not why,"no activation before patrol arrival")
+        if next(walks) then break end
+    end
+    assert(exits==4 and releases==1 and next(walks),"park, exit, release, walk")
+    for p,q in pairs(walks) do coords[p]=q end
+    -- Give every member a chance to receive the first walk task.
+    for i=1,4 do
+        ok,why=step()
+        if ok then break end
+        for p,q in pairs(walks) do coords[p]=q end
+    end
+    assert(ok and not why and ctx.team_ready==4,"only ready at all four indoor posts")
+    assert(requests==1 and drives>=1 and exits==4 and releases==1)
+end
+scenario(3,false,false)
+scenario(2,false,false)
+scenario(3,true,false)
+scenario(3,false,true)
 `)
