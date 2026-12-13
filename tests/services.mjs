@@ -547,6 +547,8 @@ local tick,phone,ctxGuard,ctxBackup
 local opening=true
 local ready=false
 local fail=false
+local guardDead=false
+local pluginOnline=true
 local function noOp() end
 local vise={
     native={available=function()return true end,handle_valid=function()return true end,
@@ -577,7 +579,7 @@ ${mod("native_bridge")}
 end)()
 local eventHandlers={}
 vise.events={on=function(n,fn)eventHandlers[n]=fn;return n end,off=function(n)eventHandlers[n]=nil end,
-    emit=function(n,p)if n=="vcser:hello" then eventHandlers["vcser:hello_reply"](p.."|ok") end end}
+    emit=function(n,p)if n=="vcser:hello" and pluginOnline then eventHandlers["vcser:hello_reply"](p.."|ok") end end}
 modules.vcser_payments=(function()
 ${mod("payments")}
 end)()
@@ -594,7 +596,9 @@ local function dispatch(c)
     if fail then return false,"Requested equipment unavailable" end
     return ready
 end
-modules.vcser_bodyguard_ai={begin=function(c)ctxGuard=c;c.mode="follow" end,dispatch=dispatch,tick=noOp,stop=noOp,cancel=function(c)c.cancelled=true end,set_mode=noOp}
+modules.vcser_bodyguard_ai={begin=function(c)ctxGuard=c;c.mode="follow" end,dispatch=dispatch,tick=function()
+    if guardDead then guardDead=false;return "Bodyguard lost","confirmed_dead" end
+end,stop=noOp,cancel=function(c)c.cancelled=true end,set_mode=function(c,m)c.mode=m end}
 modules.vcser_backup_ai={radii={"40 m","60 m","90 m"},begin=function(c)ctxBackup=c end,dispatch=dispatch,tick=noOp,stop=noOp,cancel=noOp,relocate=noOp}
 modules.vcser_chauffeur={styles={"Normal","Fast"},begin=noOp,dispatch=dispatch,tick=noOp,stop=noOp,cancel=noOp,command=noOp}
 modules.vcser_medical={begin=noOp,dispatch=dispatch,tick=noOp,stop=noOp,cancel=noOp}
@@ -647,6 +651,17 @@ assert(ctxBackup.price==2400 and ctxBackup.remaining==1800 and ctxBackup.transpo
 ready=true;frame();frame()
 assert(#debits==2 and debits[2]==-2400 and funds==7000 and ctxBackup.paid_amount==2400)
 assert(ctxGuard.state=="active" and ctxBackup.state=="active")
-return "Phone checkout and bank checks OK"
+local before=ctxGuard.remaining
+ready=false;guardDead=true;frame()
+assert(ctxGuard.state=="replacing" and ctxGuard.replacements==0)
+local saved=ctxGuard.remaining
+assert(saved>=before-.5)
+frame();frame();frame()
+assert(ctxGuard.state=="replacing" and ctxGuard.remaining==saved and #debits==2)
+ready=true;frame();frame()
+assert(ctxGuard.state=="active" and ctxGuard.paid_amount==600 and #debits==2 and ctxGuard.remaining<=saved)
+guardDead=true;frame()
+assert(#debits==2 and funds==7000,"second loss must not charge")
+return "Phone checkout, bank and replacement checks OK"
 `,"checkout",true)
 console.log(await checkout())

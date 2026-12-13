@@ -86,3 +86,22 @@ assert(not b:ready())
 b:close()
 assert(not next(callbacks))
 `)
+
+await run("Shared task scheduler",`
+local Runtime=(function()
+${mod("ai_runtime")}
+end)()
+local a={command=99}
+local calls=0
+local function issue() calls+=1;return true end
+assert(Runtime.issue(a,"follow",3,issue,"task","command"))
+for i=1,10 do a.command+=.15;assert(Runtime.issue(a,"follow",3,issue,"task","command")) end
+assert(calls==1,"unchanged intent must not spam")
+assert(Runtime.issue(a,"defend",2,issue,"task","command") and calls==2)
+a.command=99
+assert(not Runtime.issue(a,"defend",2,function()calls+=1;return false end,"task","command"))
+a.command=.1
+assert(not Runtime.issue(a,"defend",2,issue,"task","command") and calls==3)
+a.command=.9
+assert(Runtime.issue(a,"defend",2,issue,"task","command") and calls==4)
+`)
