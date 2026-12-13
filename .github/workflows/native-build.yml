@@ -1,0 +1,54 @@
+name: Native ASI build
+on:
+  push:
+    paths:
+      - 'native/**'
+      - '.github/workflows/native-build.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  portable-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: g++ -std=c++20 -Wall -Wextra -Werror -I native/src native/tests/profile_tests.cpp -o /tmp/vcser-tests
+      - run: /tmp/vcser-tests
+  windows-asi:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch pinned SDK
+        shell: pwsh
+        run: |
+          $url = 'https://github.com/letilav0/VISE/releases/download/v0.5.0/VISE-Developer-SDK-0.5.0-windows-x64.zip'
+          Invoke-WebRequest $url -OutFile sdk.zip
+          if ((Get-FileHash sdk.zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne '95d85cff7238addf0ac769c151cc9f6fc186ff453542db16822732edde4f8efa') { throw 'SDK checksum mismatch' }
+          Expand-Archive sdk.zip sdk
+          $cfg = Get-ChildItem sdk -Recurse -Filter VISEConfig.cmake | Select-Object -First 1
+          if (!$cfg) { throw 'SDK CMake config missing' }
+          "VISE_CONFIG=$($cfg.Directory.FullName)" >> $env:GITHUB_ENV
+      - name: Build and test ASI
+        shell: pwsh
+        run: |
+          cmake -S native -B build/native -A x64 "-DVISE_DIR=$env:VISE_CONFIG"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build/native --config Release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ctest --test-dir build/native -C Release --output-on-failure
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $asi = Get-ChildItem build/native -Recurse -Filter vice_services.asi | Select-Object -First 1
+          $hostExe = Get-ChildItem sdk -Recurse -Filter vise-sdk-host.exe | Select-Object -First 1
+          if (!$asi -or !$hostExe) { throw 'ASI or offline host missing' }
+          & $hostExe.FullName $asi.FullName
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force package/plugins | Out-Null
+          Copy-Item $asi.FullName package/plugins/
+          Copy-Item scripts package/ -Recurse
+          Copy-Item README.md,install.cmd package/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vice-services-windows-x64
+          path: package/
+          if-no-files-found: error
