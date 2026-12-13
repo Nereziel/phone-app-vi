@@ -1,6 +1,6 @@
 # Vice Services 1.0 — Hybrid protection design
 
-Status: proposed design; implementation is not yet merged or built.
+Status: implementation in vice-services-1.0 branch. User approved required ASI; this supersedes the earlier optional-plugin proposal. Live acceptance is still required.
 Baseline: Vice Services 0.9, commit ce3bded902148056accf1b6e9055cf5399db243d.
 
 ## Intent
@@ -10,7 +10,7 @@ Sell a reliable period of personal or area protection, not an expendable spawned
 ## Approaches
 
 1. Continue growing each existing Luau AI independently. Fast but duplicates decision, lifetime, task and recovery logic.
-2. Share a protection runtime and contract manager in Luau; use a small optional VISE SDK ASI for engine-facing profile setup and diagnostics. Selected design: retains the existing UI, script reload and compatibility while isolating native operations and making the policy testable.
+2. Share a protection runtime and contract manager in Luau; use a small required VISE SDK ASI for engine-facing profile setup and diagnostics. Selected design: retains the existing UI, script reload and compatibility while isolating native operations and making the policy testable.
 3. Rewrite the entire application as a native plugin. Rejected: the phone, order rules and decision policies do not need C++; a full rewrite creates more platform and lifecycle risk.
 
 An ASI is not an automatic solution to an undocumented game API. The public SDK permits native invocation and cross-plugin events; it does not expose a general safe asynchronous item-task token or spawn-result ownership API. No guessed task tokens, hard-coded engine function addresses, custom hooks or borrowed internal runtime code are part of this design.
@@ -70,9 +70,9 @@ At health <=40% enter injured mode, prefer disengagement/recovery near a safe re
 
 Four members, separate persistent posts/sectors in a fixed outdoor 40/60/90 m radius. The team's role coordinator assigns nearest eligible responders, normally no more than two per threat, leaves other members patrolling and maintains the boundary even when the customer leaves. No follow-group membership. Return from boundary violations first. Injured members choose a reachable fallback post inside the zone, not an uncontrolled flee task; other members take over their assignments. Responder assignments are sticky until target invalidation, new higher-priority evidence or a boundary/health transition. A changed target clears the incompatible old task once. Rebuild posts only on explicit zone relocation and reset related memory. Do not initiate replacement at the customer's new position when the zone is elsewhere.
 
-## Optional native plugin
+## Required native plugin
 
-Build vice_services.asi as a Windows x64 C++20 VISE plugin using the public v0.5.0 SDK, no standalone injection. Install to <runner>/plugins/ beside other VISE plugins. Public ABI exports vise_plugin_init and vise_plugin_shutdown. Use host event bus (ABI 1.3+, current SDK 1.5); never call game natives from DllMain, init, overlay, shutdown or a foreign thread. Check capabilities and native call status, validate player/NPC/type/model, limit queue and use bounded requests. No direct writes into engine memory. Luau fallback supports ordinary service when the ASI is missing or refuses before any mutation. A missing reply after a mutation request is uncertain; never reapply a multiplier blindly.
+Build vice_services.asi as a Windows x64 C++20 VISE plugin using the public v0.5.0 SDK, no standalone injection. Install to <runner>/plugins/ beside other VISE plugins. Public ABI exports vise_plugin_init and vise_plugin_shutdown. Use host event bus (ABI 1.3+, current SDK 1.5); never call game natives from DllMain, init, overlay, shutdown or a foreign thread. Check capabilities and native call status, validate player/NPC/type/model, limit queue and use bounded requests. No direct writes into engine memory. New orders require a confirmed ASI handshake. There is no production profile fallback when the plugin is absent. Existing active orders can end or continue safely. A missing reply after a mutation request is uncertain; never reapply a multiplier blindly.
 
 Protocol v1, named events vcser:hello, vcser:hello_reply, vcser:profile, vcser:profile_reply. Requests and replies are strict ASCII strings carried as JSON strings (public vise.events.emit supports string payloads). Session nonce and request ID match replies; no arbitrary native-name dispatch. Profile payload carries version, session, request id, 32 hex characters for the 16-byte actor handle, 16 hex characters for model key, baseline max/current health, package id. Read-back response carries version, session, request id, status, actual max/current health and armor readiness. Exact status: ok, refused, unsupported, uncertain. Cache bounded completed IDs within the current session, reject malformed or duplicate request bodies. At most 8 queued operations. Use a short handshake timeout (1 s) and mutation request timeout (2 s). The native plugin must not receive or spend money; all charges stay in Luau. Unsubscribe and drop queued requests on shutdown; ignore stale session replies on script reload.
 
@@ -80,7 +80,7 @@ Native operations for this release are one-time health/armor setup and read-back
 
 ## Build, test and delivery
 
-Build on Windows with CMake >=3.24, MSVC 2022 and the pinned VISE-Developer-SDK-0.5.0-windows-x64.zip. Official asset SHA256 95d85cff7238addf0ac769c151cc9f6fc186ff453542db16822732edde4f8efa. Build ASI source and mock tests, execute the SDK offline host, publish CI artifact only after successful tests. Keep offline Luau tests and add contract, intent, replacement, gear, malformed-event, no-plugin and timeout tests. Package scripts plus optional plugin; install.cmd takes a runner root, preserves stock VISE libraries, supports dry-run, never overwrites unrelated files. No binary claims until a build artifact is verified. Windows/LARP live acceptance is separate from simulated tests.
+Build on Windows with CMake >=3.24, MSVC 2022 and the pinned VISE-Developer-SDK-0.5.0-windows-x64.zip. Official asset SHA256 95d85cff7238addf0ac769c151cc9f6fc186ff453542db16822732edde4f8efa. Build ASI source and mock tests, execute the SDK offline host, publish CI artifact only after successful tests. Keep offline Luau tests and add contract, intent, replacement, gear, malformed-event, no-plugin and timeout tests. Package scripts plus required plugin; install.cmd takes a runner root, preserves stock VISE libraries, supports dry-run, never overwrites unrelated files. No binary claims until a build artifact is verified. Windows/LARP live acceptance is separate from simulated tests.
 
 Acceptance: order each duration/package; verify exact bank debit once and no debit before readiness; kill a guard early and verify one free replacement with time paused; lose a Backup member and verify same-zone replacement while survivors patrol; test second loss, expiry, cancellation, full vehicle, moving vehicle, indoor/outdoor transitions, no-plugin mode, plugin reload, native failure, insufficient balance, stale/ambiguous spawn handles and UI navigation. Verify no unrelated NPC modification and no new native trampoline faults. Use logs with stage/order/session identifiers but no memory dumps. Tests cannot establish live AI routing, weapon availability, armor behavior or crash freedom until tested in the runner.
 

@@ -3,6 +3,10 @@ on:
   push:
     paths:
       - 'native/**'
+      - 'scripts/**'
+      - 'tests/**'
+      - 'install.cmd'
+      - 'README.md'
       - '.github/workflows/native-build.yml'
   workflow_dispatch:
 permissions:
@@ -14,7 +18,18 @@ jobs:
       - uses: actions/checkout@v4
       - run: g++ -std=c++20 -Wall -Wextra -Werror -I native/src native/tests/profile_tests.cpp -o /tmp/vcser-tests
       - run: /tmp/vcser-tests
+  luau-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-save --package-lock=false --ignore-scripts luau-web@1.5.1
+      - run: node tests/contracts.mjs
+      - run: node tests/services.mjs
   windows-asi:
+    needs: [portable-tests, luau-tests]
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
@@ -47,6 +62,14 @@ jobs:
           Copy-Item $asi.FullName package/plugins/
           Copy-Item scripts package/ -Recurse
           Copy-Item README.md,install.cmd package/
+          New-Item -ItemType Directory -Force install-test/scripts/lib,install-test/plugins | Out-Null
+          Set-Content install-test/scripts/lib/phone_app.luau 'stock sentinel'
+          $root = (Resolve-Path install-test).Path
+          & .\package\install.cmd $root --dry-run
+          if ($LASTEXITCODE -or (Test-Path install-test/plugins/vice_services.asi)) { throw 'Dry run modified runner' }
+          & .\package\install.cmd $root
+          if ($LASTEXITCODE -or !(Test-Path install-test/plugins/vice_services.asi) -or !(Test-Path install-test/scripts/lib/vcser_actor.luau)) { throw 'Install verification failed' }
+          if ((Get-Content install-test/scripts/lib/phone_app.luau) -ne 'stock sentinel') { throw 'Stock library overwritten' }
       - uses: actions/upload-artifact@v4
         with:
           name: vice-services-windows-x64

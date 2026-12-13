@@ -14,3 +14,7 @@ enable_testing()
 add_executable(vcser_profile_tests tests/profile_tests.cpp)
 target_include_directories(vcser_profile_tests PRIVATE src)
 add_test(NAME vcser_profile_tests COMMAND vcser_profile_tests)
+
+add_executable(vcser_plugin_tests tests/plugin_tests.cpp)
+target_link_libraries(vcser_plugin_tests PRIVATE vise::sdk)
+add_test(NAME vcser_plugin_tests COMMAND vcser_plugin_tests)

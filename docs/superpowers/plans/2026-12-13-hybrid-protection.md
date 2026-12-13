@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Deliver affordable, resilient personal and area protection contracts with a shared AI runtime and an optional native VISE plugin.
+**Goal:** Deliver affordable, resilient personal and area protection contracts with a shared AI runtime and an required native VISE plugin.
 
-**Architecture:** Keep the existing Luau phone and service adapters. Move contract ownership and task arbitration into independently tested modules. The optional C++20 plugin uses the public host event bus for bounded, one-time actor profile operations with an explicit handshake and read-back.
+**Architecture:** Keep the existing Luau phone and service adapters. Move contract ownership and task arbitration into independently tested modules. The required C++20 plugin uses the public host event bus for bounded, one-time actor profile operations with an explicit handshake and read-back.
 
 **Tech Stack:** Luau, Node 22 + luau-web 1.5.1, VISE v0.5.0 SDK, C++20, CMake 3.24+, MSVC 2022, GitHub Actions.
 
@@ -21,7 +21,7 @@
 ## Review Focus
 
 - A duplicate or late profile acknowledgement must not apply a second health multiplier or debit.
-- An absent plugin, unsupported ABI, malformed message or fault must not prevent ordinary bank-only service from running or mutate unknown actors.
+- An absent plugin, unsupported ABI, malformed message or fault must block new orders and never mutate unknown actors.
 - A lost/unstreamed actor, owner switch or reload must not automatically create a duplicate or charge a second order.
 - Cancellation during an accepted spawn, queue timeout or expiry during replacement must not leave the manager permanently locked.
 - Premium equipment unavailable, bank change after quote, zone moved and full/moving vehicles must not silently change the service sold.
@@ -87,7 +87,7 @@
 
 - [ ] Add automated package/checkout tests for real quote and manager wiring, cancellation while replacing, no plugin, plugin handshake failure, one debit, no extra debit, insufficient funds changed during dispatch, concurrent orders, old scripts with missing optional ASI, and native plugin failure reporting. Assert installer dry-run and that only owned files are targeted. Test syntax compilation of all project Luau files.
 - [ ] Run full suite; fix failures before integration.
-- [ ] Package scripts and optional verified ASI with install instructions and SDK build instructions. Installer uses supplied runner root or explicit prompt rather than fixed machine path; dry-run leaves files unchanged. Never overwrite upstream libraries. Ensure native build artifact is present before claiming binary delivery; if CI unavailable, distribute source/build instructions and label binary unbuilt.
+- [ ] Package scripts and required verified ASI with install instructions and SDK build instructions. Installer uses supplied runner root or explicit prompt rather than fixed machine path; dry-run leaves files unchanged. Never overwrite upstream libraries. Ensure native build artifact is present before claiming binary delivery; if CI unavailable, distribute source/build instructions and label binary unbuilt.
 - [ ] Complete live checklist for LARP or mark each unexecuted item as not verified. Keep live engine behavior distinct from tests. Review changes, inspect branch diff, confirm no unrelated changes and run all checks. Merge only with successful offline checks and documented remaining live limitations.
 
 ## Execution

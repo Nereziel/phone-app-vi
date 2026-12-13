@@ -2,13 +2,15 @@
 
 ![Vice Services app icon](scripts/icons/vice_services.png)
 
-A VISE Luau phone app for on-demand paid NPC services. Version 0.8 adds a medical callout with ambulance and medic blips.
+Vice Services 1.0 is a hybrid VISE phone app and required native Windows x64 ASI. It provides personal protection, fixed-zone security, chauffeur and medical callouts.
 
 ## Installation
 
-Copy this repository's `scripts/` tree into the VISE runner's `scripts/` directory, preserving the `lib/` and `icons/` subdirectories. Do not remove the upstream VISE libraries. Use VISE 0.5.0 with the native bridge, phone_app, npc_director, world_nav and the stock UI kit (ui_kit_draw.luau, ui_kit_font.luau and ui_kit_atlas.png). Vice Services does not require enable_overlay. Keep existing settings for other mods.
+Use VISE 0.5.0 on Windows x64. Download the **vice-services-windows-x64** artifact from a successful [Native ASI build](https://github.com/Nereziel/phone-app-vi/actions/workflows/native-build.yml). The ZIP contains matching scripts and plugins/vice_services.asi. A source archive alone cannot run 1.0.
 
-Open the in-game phone and select Vice Services. Use the phone toolkit's keyboard or controller navigation. Select Bodyguard, choose the duration and equipment, and order by bank. Arrival is automatic. The default price is $500 for ten minutes of active service. The in-game bank account is debited only after arrival; orders that fail before arrival are not charged.
+Close the runner. Extract the ZIP and run install.cmd with the runner root directory, or double-click it and enter the directory. Use install.cmd "<runner-root>" --dry-run to preview. The installer copies only Vice Services files. Manual installation: copy vice_services.asi to plugins/ and the included scripts tree to scripts/. Keep the original VISE modules and UI kit. Vice Services does not require enable_overlay.
+
+Open the in-game phone and select Vice Services. The app checks the ASI via VISE events before accepting an order. If unavailable, restart after installing both matching parts. All payments use the bank.
 
 ## Medical
 
@@ -32,7 +34,7 @@ Settings in scripts/vice_services.luau include chauffeur_price, chauffeur_durati
 
 Bodyguard and Backup share vcser_protection.luau. Both poll for damage and melee targets about every 150 ms, copy a bounded nearby-player NPC list every 450 ms when supported, and remember confirmed attackers for three seconds. Saturated/unavailable lists and remote patrol posts use bounded closest-ped probes instead. The scanner checks the attacker against the customer and service members. Aiming at a bystander alone does not count. Customer threats take priority. Patrol members cover separate sectors and assign up to two nearest responders per target, leaving other members on patrol when possible. They use ally settings without joining the follow group.
 
-Both services check the customer's immediate area about every 150 ms and cache the last wide candidate set. The proactive relationship policy can be disabled with `CONFIG.proactive_defense = false`; `CONFIG.defend_wanted_police = false` disables the wanted-level-only rule, while confirmed attacks still count. They can intervene before damage for relationship 4 within 8 m, relationship 5 within 18 m, or police within 22 m while wanted. These are maximum distances for sampled NPCs. Direct attacks take priority. Backup protects the customer only while both customer and target are inside the patrol zone. Members keep patrolling and defending themselves when the customer leaves.
+Both services check the customer's immediate area about every 150 ms and cache the last wide candidate set. The proactive relationship policy can be disabled with `CONFIG.proactive_defense = false`; `CONFIG.defend_wanted_police = false` disables the wanted-level-only rule, while confirmed attacks still count. They can intervene before damage for relationship 4 within 8 m or relationship 5 within 18 m. Wanted-level-only police response is disabled by default (explicit opt-in). These are maximum distances for sampled NPCs. Direct attacks take priority. Backup protects the customer only while both customer and target are inside the patrol zone. Members keep patrolling and defending themselves when the customer leaves.
 
 The design draws on [Kerosene](https://github.com/ACDevkit/Kerosene/blob/HEAD/src/bodyguards.cpp) for threat memory and assignments and [WorldSmith](https://git.gtahub.st/WorldSmith/WorldSmithTrainerVI/src/branch/main/core/src/people.rs) for melee checks and target registration. Nearby probes are bounded. Check vise.log for "Vice protection v6 loaded". Task acceptance only confirms the script call. Verify the NPC response in game.
 
@@ -56,23 +58,23 @@ The dispatcher chooses the category and a random starting model from its pool au
 
 ## Orders and pricing
 
-Bodyguard, Backup and Chauffeur offer 10, 20 or 30 minutes. Bodyguard and Backup default to 10 minutes; Chauffeur defaults to 20 minutes. The base rate is proportional to duration, and Bodyguard equipment surcharges are flat per order:
+| Package | 10 min | 20 min | 30 min | Maximum health factor |
+| --- | ---: | ---: | ---: | ---: |
+| Standard | $200 | $400 | $600 | 1.20 |
+| Professional | $300 | $600 | $900 | 1.50 |
+| Tactical (conditional) | $400 | $800 | $1,200 | 1.75 |
+| Backup (4 members) | $800 | $1,600 | $2,400 | 1.35 per member |
 
-| Equipment | Extra |
-| --- | ---: |
-| Standard | $0 |
-| Armor | $300 |
-| Rifle (availability-dependent) | $500 |
-| Rifle + Armor (availability-dependent) | $800 |
+Professional defaults to 10 minutes. Backup defaults to 60 m. Chauffeur retains its base price of $350 for 20 minutes, Medical $250 per visit. Quotes are immutable and activation is charged exactly once if confirmed. One replacement for confirmed death is included in each protection contract. During replacement the time is paused, no additional charge is made, and surviving Backup members keep their fixed sectors. A second loss has no free replacement. Missing handles are not proof of death; the service waits briefly before giving up. No automatic refunds or payments from cash.
 
-The final quote is calculated from the selected options and copied to the order context. The exact quoted bank debit is attempted only when the service is ready. Gear fees are configurable. Backup still offers a meaningful patrol radius, Chauffeur a driving style, and Medical remains a single visit. All orders continue to use only the bank account.
+Tactical is disabled until CONFIG.rifle_loadout is set to an independently verified collection; even then possession of an actual rifle must be confirmed. Professional and Tactical require supported armor capacity. No premium downgrade and charge. All rates are configurable in scripts/vice_services.luau.
 
 ## Bodyguard appearance and gear
 
 Each order randomly starts from a curated roster of eight private-security and security-guard models, including three female variants. Before dispatch, VISE checks that the model is a valid ped in the running build. Set `CONFIG.model` to a specific model name or 64-bit key to disable random appearance. Clothing comes from the chosen model; individual clothing presets are not forced.
 
 - Suitable existing pistols or SMGs are retained when ownership is confirmed. Otherwise the app requests the documented `lo_police_officer` collection. That collection has been observed to yield the Klose K17. The phone reports the best weapon read back from the ped, not a guessed grant.
-- Standard equipment preserves native armor; the optional free supplementation chance defaults to zero. Premium Armor fills up to 90% of each supported zone, without reducing existing armor, and requires at least 80% of total supported capacity at activation. No capacity is invented, armor is not replenished in combat, and this does not guarantee a visible vest.
+- The required ASI applies a one-time bounded health profile and supported armor before activation. Maximum health is scaled up to 400 (higher native baselines are never reduced); the original health fraction is preserved. Standard/Backup target 50%/60% of supported armor, Professional/Tactical 90% and require at least 80% aggregate supported capacity. No invincibility, combat refills or guaranteed visible vest.
 - Rifle orders try a validated high-end/tactical roster and require actual possession of a catalogued assault rifle. `CONFIG.rifle_loadout` can optionally specify an independently verified rifle collection (not an individual weapon spec). No reliable rifle collection or safe general-purpose Luau item-grant bridge is known here; the option is explicitly marked availability-dependent. If the requested rifle or armor cannot be confirmed, the order ends without a debit. The guard attempts to equip its owned rifle when engaging an enemy.
 - Appearance, weapon and current armour value are shown on the order page. Unknown equipment is reported as unconfirmed.
 
@@ -82,17 +84,17 @@ Each order randomly starts from a curated roster of eight private-security and s
 - **Wait here** records the guard's current post (or the position where the guard can safely leave a vehicle). The guard defends locally and returns to the post after combat; leaving the area does not automatically end a held order. **Follow me** clears the post and resumes escort.
 - Armed bodyguard orders wait for confirmed weapon ownership before activation and bank debit. Failed equipment or alliance checks terminate the order without initiating a charge. An already boarded guard can activate even if the customer's vehicle starts moving.
 - NPC spawn points are checked against nearby pedestrians, outdoor/interior status and navigable coordinates. Backup probes multiple rings and alternate spawn positions, and retries occupied positions before failing.
-- Backup clears changed or out-of-zone combat assignments, returns members from interiors, and withdraws critically injured members toward their posts. It does not follow the customer outside its zone. No automatic healing, replacement or invulnerability to enemy damage.
+- Backup clears changed or out-of-zone combat assignments, returns members from interiors, and withdraws critically injured members toward their posts. It does not follow the customer outside its zone. One confirmed-death replacement is included per paid team; no automatic healing or invulnerability to enemy damage.
 - New dispatches are serialized to reduce native create-queue contention; active services still run concurrently. Faction settings are read back; repeated alignment failures stop the affected service. Law behavior is set once per member; restoration of all engine-side flags is not verified.
 
 ## Backup - area security
 
-Select **Backup** in the phone app, choose a duration and patrol radius (40, 60 or 90 m), and confirm. Default cost: $2,500 for 10 minutes. A team of four NPCs from the curated security roster is deployed at separated pedestrian positions in a fixed zone centred on the customer's location when the order is submitted. The app attempts to mark the radius on the map. This version deploys the team on foot; it does not dispatch a shared vehicle.
+Select **Backup** in the phone app, choose a duration and patrol radius (40, 60 or 90 m), and confirm. Default cost: $800 for 10 minutes. A team of four NPCs from the curated security roster is deployed at separated pedestrian positions in a fixed zone centred on the customer's location when the order is submitted. The app attempts to mark the radius on the map. This version deploys the team on foot; it does not dispatch a shared vehicle.
 
 - The team patrols its assigned posts and engages confirmed attackers of the customer (while inside the zone) or team members, rather than neutral NPCs.
 - If a guard or target leaves the boundary, the AI clears its combat task and issues a return-to-zone task. The engine can still temporarily carry NPCs across the boundary.
 - The zone does not track the player. **Move zone here** explicitly relocates the centre to a nearby player position (within twice the current radius), if suitable posts exist.
-- **Withdraw team** ends the service. No automatic replacement of lost members or automatic refunds after activation.
+- **Withdraw team** ends the service. One confirmed-death member replacement is included; no automatic refunds after activation.
 - The team is charged only when all four members are present in the zone and their equipment is confirmed (when armed is enabled). Cancelled or failed deployments are not charged.
 - The chauffeur, bodyguard and one backup team can run simultaneously. Open any active service from the home menu to manage it independently.
 
@@ -146,3 +148,9 @@ With Node.js and luau-web installed, run `node tests/services.mjs` from the repo
 Targeted at the VISE 1.0.2.1 native ABI and current phone toolkit. The implementation uses documented model keys, script-tick native calls and aligned buffers. The full in-game behavior has not been tested. Routing, two-wheel driving, boarding, model appearance, gear acquisition and armour semantics need runtime verification. The scooter is a mobility scooter, not a confirmed stand-up kick scooter. Threat detection uses bounded nearby lists and local closest-ped probes, not a complete entity enumeration. The current managed-array layout still needs confirmation on the installed runner. Vehicle creation is asynchronous and returns no entity handle, so the dispatcher compares bounded before/after snapshots and confirms a unique new model/position match; ownership and late spawn cleanup cannot be guaranteed. Unused vehicles are released rather than deleted. Backup uses bounded closest-ped sampling, asynchronous local NPC creation, and coordinate tasks; patrol routing, radius blips, weapon readiness and engine behavior at the boundary still require in-game testing. Late asynchronous spawns cannot always be reclaimed by the upstream director. The custom PNG is used for the native app tile.
 
 Upstream documentation: https://github.com/letilav0/VISE
+
+## Native build and verification
+
+The ASI uses VISE SDK v0.5.0 public event and native APIs; no direct engine pointer writes or guessed async item tokens. The SDK can be downloaded from the official v0.5.0 release. Configure with cmake -S native -B build/native -A x64 -DVISE_DIR=<SDK config directory>, build Release and run ctest --test-dir build/native -C Release --output-on-failure. GitHub Actions verifies the SDK checksum, compiles the ASI, runs native and Luau tests, executes the SDK offline host, tests the installer and packages matching files.
+
+Offline verification is not a live playtest. See docs/testing/live-protection-checklist.md for runner acceptance. Existing async spawn matching can still confuse same-model ambient entities or leave a late creation. The ASI checks type/model and health before mutation; it cannot prove spawn request ownership. The native profile may be refused if an installed runner rejects a call, or if armor capacity is absent. In those cases the order does not activate. No verified arbitrary rifle grant or BuckMe transaction-history API is implemented. Reloading scripts ends in-session orders, and paid contracts are not persisted across reloads. Actor health/armor is enhanced once and is not restored to an exact original state when released.
