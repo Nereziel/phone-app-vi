@@ -7,6 +7,7 @@ local PhoneApp = require("phone_app")
 local BodyguardAI = require("vcser_bodyguard_ai")
 local BackupAI = require("vcser_backup_ai")
 local Payments = require("vcser_payments")
+local PhoneInput = require("vcser_phone_input")
 local WorldNav = require("world_nav")
 
 local CONFIG = {
@@ -19,6 +20,7 @@ local CONFIG = {
     armour_chance = 0.6, -- chance to supplement existing supported armour zones
     backup_price = 2500,
     backup_duration = 600,
+    phone_input = "standard", -- standard (arrows / pad) or numpad (separate keys)
     icon_path = "icons/vice_services.png",
     fallback_icon = "0x6FC7906F07CE87BA", -- known stock Settings asset
 }
@@ -92,6 +94,7 @@ local pending_action = nil
 local tile_id = nil
 local tile_retry = 0
 local input_delay = 0
+local input_armed = false
 local refresh = 0
 local phone_was_open = false
 local app
@@ -257,13 +260,15 @@ local function rebuild()
     dirty = false
 end
 
+local function app_back()
+    if page ~= "home" then page = "home"; focus_id = nil; selected_service = nil; dirty = true
+    else app.visible = false end
+end
+
 app = PhoneApp.create_app({
     id = APP_ID, title = "Vice Services", subtitle = "Help on demand",
     theme = { header_bg = {0.06,0.22,0.24,1}, accent = {0.21,0.85,0.69,1} },
-    on_back = function()
-        if page ~= "home" then page = "home"; focus_id = nil; selected_service = nil; dirty = true
-        else app.visible = false end
-    end,
+    on_back = app_back,
 })
 
 local function phone_available()
@@ -291,16 +296,19 @@ vise.on_tick(function(dt)
         if tile_retry <= 0 then tile_retry = 5; register_tile() end
     end
     if phone_was_open and not phone_open then
-        app.visible = false; page = "home"; selected_service = nil; dirty = true
+        app.visible = false; page = "home"; focus_id = nil; selected_service = nil; dirty = true
+        input_armed = false
     end
     phone_was_open = phone_open
     if tile_id and can_phone then
         local opened, err = vise.gameui.phone.app_poll(tile_id)
-        if opened == tile_id and phone_open then
-            app.visible = true; page = "home"; selected_service = nil
-            dirty = true; input_delay = 0.25
+        if opened == tile_id and phone_open and not app.visible and not PhoneInput.is_capturing() then
+            app.visible = true; page = "home"; focus_id = nil; selected_service = nil
+            dirty = true; input_delay = 0.25; input_armed = false
         elseif err == "not_found" then tile_id = nil end
     end
+
+    PhoneInput.capture(app.visible and app.installed, phone_open, CONFIG.phone_input)
 
     if vise.native.available() then
         if pending_action then
@@ -335,12 +343,21 @@ vise.on_tick(function(dt)
     input_delay = math.max(0, input_delay - dt)
     if app.visible then
         if dirty then rebuild() end
-        if input_delay == 0 then app:handle_input() end
+        if input_delay == 0 then
+            if input_armed then
+                PhoneInput.handle(app, CONFIG.phone_input, app_back)
+            elseif PhoneInput.released(CONFIG.phone_input) then
+                input_armed = true
+            end
+        end
     end
 end)
 
 vise.ui.on_hud(function()
-    if app.visible and app.installed then app:draw() end
+    if app.visible and app.installed then
+        app:draw()
+        PhoneInput.draw_footer(app, PhoneApp, CONFIG.phone_input)
+    end
 end)
 
 vise.on_unload(function()

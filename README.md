@@ -51,6 +51,14 @@ Select **Backup** in the phone app, choose a patrol radius (40, 60 or 90 m), and
 
 Controls: arrow keys or D-pad to select; left/right to change arrival or radius; Enter/A to confirm; Backspace/B to return. The app keeps orders running when the phone is closed.
 
+### Phone input isolation
+
+`scripts/lib/vcser_phone_input.luau` uses the documented frame-local `PAD::DISABLE_CONTROL_ACTION` calls for the game-menu, script-pad and frontend navigation families while the app overlay is open. The raw toolkit input still drives the app. A launch press must be released before in-app navigation starts. On exit, suppression stops after navigation buttons are released (or immediately when the phone closes).
+
+If a runner's stock phone still reacts to arrows or controller buttons, set `CONFIG.phone_input = "numpad"` in `scripts/vice_services.luau` and hot-reload. Use Num Lock and Num 8/2 for navigation, Num 4/6 for choices, Num 5 to select and Num 0 to return. This mode does not read shared phone arrows/Enter/Backspace or controller buttons and does not suppress stock phone controls. It assumes the runner does not separately map the numpad to phone navigation. The footer displays the applicable keys.
+
+The native home tile is supported, but live drawing on the actual 3D phone display and exclusive in-app event routing are not exposed by the current VISE phone API. The PAD suppression is a workaround and must be verified in the running game; some phone UI events may bypass it. See [VISE phone documentation](https://github.com/letilav0/VISE/blob/main/docs/ui/phone.md).
+
 ## Behavior
 
 - Dispatch, approach, park, exit, walk to customer, follow, catch up, protect, retreat, wait and passenger states.
