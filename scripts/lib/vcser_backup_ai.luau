@@ -231,6 +231,18 @@ local function set_task(m,name,interval,fn)
     m.retryAt=nil
     m.task=name; m.command=0; return true
 end
+local function sector_goal(ctx,m)
+    -- Each member covers a different wedge of the fixed zone, rather than
+    -- walking tiny circles around a single point.
+    local a=math.atan2(m.post.y-ctx.center.y,m.post.x-ctx.center.x)
+    for _=1,5 do
+        local angle=a+(math.random()*0.8-0.4)
+        local radius=ctx.radius*(0.30+math.random()*0.42)
+        local q=nav_point(ctx.center,angle,radius,6)
+        if inside(ctx,q,6) and Location.at(q)==0 then return q end
+    end
+    return m.post
+end
 local function patrol(ctx,m,p,dt)
     if m.target then stop_task(m) end
     if not inside(ctx,p,5) or Location.of(m.ped)~=0 then
@@ -247,9 +259,7 @@ local function patrol(ctx,m,p,dt)
             end)
             return "patrol"
         end
-        local a=math.random()*math.pi*2
-        local goal=nav_point(m.post,a,math.min(8,ctx.radius*0.15),5)
-        m.goal=inside(ctx,goal,6) and Location.at(goal)==0 and goal or m.post
+        m.goal=sector_goal(ctx,m)
         m.patrol_wait=0
         m.goal_age=0
         m.task=nil
@@ -302,18 +312,41 @@ function Backup.tick(ctx,dt)
     local elapsed=ctx.scan_timer; ctx.scan_timer=0
     local enemies=Protection.scan(ctx)
     local assignments={}
-    local fighting,returning=0,0
+    local fighting,returning,injuredCount=0,0,0
+    -- Allocate the nearest eligible responders first. At most two members
+    -- respond to one target so the remainder keep covering their sectors.
+    local ranked={}
     for _,m in ipairs(ctx.members) do
         if alive(m.ped) then
             local p=pos(m.ped)
+            local cost=math.huge
+            for _,e in ipairs(enemies) do
+                cost=math.min(cost,e.rank*1000+distance(p,e.position))
+            end
+            table.insert(ranked,{member=m,position=p,cost=cost})
+        end
+    end
+    table.sort(ranked,function(a,b)
+        if a.cost~=b.cost then return a.cost<b.cost end
+        return a.member.ped<b.member.ped
+    end)
+    for _,entry in ipairs(ranked) do
+        local m=entry.member
+        if alive(m.ped) then
+            local p=entry.position
             local target
             local hp=read("ENTITY::GET_ENTITY_HEALTH","h->i32",m.ped)
             local maxHp=read("ENTITY::GET_ENTITY_MAX_HEALTH","h,b->i32",m.ped,false)
             local injured=type(hp)=="number" and type(maxHp)=="number" and maxHp>0 and hp/maxHp<0.25
             if not injured and inside(ctx,p,5) and Location.of(m.ped)==0 then
-                target=Protection.pick(enemies,p,m.target,assignments)
+                local available={}
+                for _,e in ipairs(enemies) do
+                    if (assignments[e.ped] or 0)<2 then table.insert(available,e) end
+                end
+                target=Protection.pick(available,p,m.target,assignments)
             end
             if injured and #enemies>0 then
+                injuredCount=injuredCount+1
                 if m.target or m.task=="defend" then stop_task(m) end
                 m.goal=nil
                 if distance(p,m.post)>3 then
@@ -339,8 +372,11 @@ function Backup.tick(ctx,dt)
             end
         end
     end
-    if returning>0 then ctx.ai_status="Returning to zone"
-    elseif fighting>0 then ctx.ai_status="Defending zone"
+    ctx.team_fighting=fighting
+    ctx.team_patrolling=math.max(0,living-fighting-returning)
+    ctx.team_injured=injuredCount
+    if fighting>0 then ctx.ai_status=string.format("Defending zone (%d/%d)",fighting,living)
+    elseif returning>0 then ctx.ai_status="Returning to posts"
     else ctx.ai_status="Patrolling zone" end
 end
 function Backup.relocate(ctx)

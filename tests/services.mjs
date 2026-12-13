@@ -159,6 +159,9 @@ assert(c.lost_time==0,"held guard must not expire for player separation")
 guardX=100;ai.tick(c,.6);assert(c.ai=="hold","stand at post")
 guardX=nil;customerX=nil
 ai.set_mode(c,"follow");assert(joined and buddy and mode and adds==2 and not c.hold_point)
+customerX=150;sample=0;ai.tick(c,.6);assert(c.ai=="regroup","regroup instead of chasing")
+customerX=105;sample=0;ai.tick(c,.6);assert(not c.regrouping,"regroup hysteresis")
+customerX=nil
 local savedParty=party
 party=nil;joined=false;home=8;group=7;sample=0
 ai.tick(c,2.1);assert(group==42 and home==42 and not joined and not damage)
@@ -245,7 +248,12 @@ injuredMember=squad;sent={};sample=0;backup.tick(zone,.7)
 assert(not zone.members[1].target and zone.members[1].task=="retreat_wait","injured member withdraws")
 assert(zone.members[2].target==attacker,"other member maintains defense")
 injuredMember=nil
-attitude=3;edge=false
+attitude=5;edge=false;sample=0;candidates={attacker};sent={}
+local fourTeam={owner=owner,cast=cast,center=center,radius=40,scan_timer=0,
+    members={patrolMember(squad),patrolMember(second),patrolMember(string.rep("j",16)),patrolMember(string.rep("k",16))}}
+backup.tick(fourTeam,.7)
+assert(fourTeam.team_fighting==2 and fourTeam.team_patrolling==2,"two responders, two patrol members")
+attitude=3
 vise.native.call=call
 local m=mods.vcser_markers
 local team={members={{ped=guard},{ped=owner}}}

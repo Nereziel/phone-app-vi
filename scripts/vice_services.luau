@@ -211,7 +211,10 @@ local function advance(ctx, dt)
     if ctx.remaining then ctx.remaining = math.max(0, ctx.remaining - dt) end
     if ctx.remaining == 0 then
         if not ctx.service.command then finish(ctx,"Service expired"); return end
-        if not ctx.ending then ctx.service.command(ctx,"dismiss") end
+        if not ctx.ending then
+            local ok,err=pcall(ctx.service.command,ctx,"dismiss")
+            if not ok then finish(ctx,"Service command failed"); vise.log(tostring(err)); return end
+        end
     end
     local ok, reason = pcall(ctx.service.tick, ctx, dt)
     if not ok then finish(ctx,"Service error"); vise.log(tostring(reason))
@@ -278,6 +281,8 @@ local function rebuild()
             table.insert(rows, {kind = "info", label = "Zone: " .. tostring(order.radius) .. " m"})
             if order.state == "dispatch" then
                 table.insert(rows, {kind = "info", label = string.format("Ready: %d/%d",order.team_ready or 0,order.team_size)})
+            elseif order.team_fighting~=nil then
+                table.insert(rows, {kind="info", label=string.format("Defense: %d / Patrol: %d",order.team_fighting,order.team_patrolling or 0)})
             end
         end
         if order.actual_transport then
@@ -410,18 +415,20 @@ vise.on_tick(function(dt)
             local ctx = cmd.id and orders[cmd.id] or nil
             if cmd.kind == "hire" then request(cmd.service, cmd.transport)
             elseif cmd.kind == "cancel" and ctx and ctx.state == "dispatch" and ctx.service.cancel then
-                ctx.service.cancel(ctx); dirty = true
+                local ok,err=pcall(ctx.service.cancel,ctx)
+                if not ok then finish(ctx,"Cancellation failed"); vise.log(tostring(err)) else dirty=true end
             elseif cmd.kind == "mode" and ctx and ctx.state == "active" and ctx.service.set_mode then
-                ctx.service.set_mode(ctx,cmd.mode); dirty = true
+                local ok,err=pcall(ctx.service.set_mode,ctx,cmd.mode)
+                if not ok then notice("Mode change failed"); vise.log(tostring(err)) else dirty=true end
             elseif cmd.kind == "relocate" and ctx and ctx.state == "active" and ctx.service.relocate then
                 local ok, moved, reason = pcall(ctx.service.relocate,ctx)
                 notice(ok and moved and "Zone moved" or (ok and reason or "Could not move zone"))
             elseif cmd.kind=="driver" and cmd.command=="board" and ctx and ctx.canBoard and ctx.state=="dispatch" then
-                ctx.service.command(ctx,"board")
-                dirty=true
+                local ok,err=pcall(ctx.service.command,ctx,"board")
+                if not ok then notice("Boarding command failed"); vise.log(tostring(err)) else dirty=true end
             elseif (cmd.kind=="driver" or cmd.kind=="dismiss") and ctx and ctx.state=="active" and ctx.service.command then
-                ctx.service.command(ctx,cmd.command or "dismiss")
-                dirty=true
+                local ok,err=pcall(ctx.service.command,ctx,cmd.command or "dismiss")
+                if not ok then notice("Service command failed"); vise.log(tostring(err)) else dirty=true end
             elseif cmd.kind == "dismiss" and ctx and ctx.state == "active" then
                 finish(ctx,ctx.service.label .. " dismissed")
             end

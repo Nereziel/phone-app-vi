@@ -228,6 +228,14 @@ end
 local function empty_driver(v)
     return exists(v) and read("VEHICLE::IS_VEHICLE_SEAT_FREE","h,i32->b",v,-1) == true
 end
+local function free_passenger_seat(v)
+    if not exists(v) then return nil end
+    local count=read("VEHICLE::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS","h->i32",v)
+    if type(count)~="number" or count<1 or count>16 or count%1~=0 then return nil end
+    for seat=0,count-1 do
+        if read("VEHICLE::IS_VEHICLE_SEAT_FREE","h,i32->b",v,seat)==true then return seat end
+    end
+end
 local function follow(ped,owner,fast)
     return call("TASK::TASK_FOLLOW_TO_OFFSET_OF_ENTITY",
         "h,h,v3,f32,i32,f32,b,b,b,b,b->",
@@ -670,12 +678,10 @@ function AI.dispatch(ctx,dt)
         if v and d<=10 and (speed(v) or math.huge)<1 then
             if ctx.command_time>=2 then
                 ctx.command_time=0
-                for seat=0,5 do
-                    if read("VEHICLE::IS_VEHICLE_SEAT_FREE","h,i32->b",v,seat)==true then
-                        call("TASK::TASK_ENTER_VEHICLE","h,h,i32,i32,f32,i32->",
-                            ctx.ped,v,5000,seat,1.0,0)
-                        break
-                    end
+                local seat=free_passenger_seat(v)
+                if seat~=nil then
+                    call("TASK::TASK_ENTER_VEHICLE","h,h,i32,i32,f32,i32->",
+                        ctx.ped,v,5000,seat,1.0,0)
                 end
             end
         elseif ctx.command_time>=3 or not ctx.last_goal then
@@ -707,6 +713,7 @@ function AI.set_mode(ctx,mode)
     ctx.last_target=nil
     ctx.protection=nil
     ctx.lost_time=0
+    ctx.regrouping=false
     if mode=="hold" then
         leave_party(ctx)
         ctx.hold_point=not vehicle_of(ctx.ped) and pos(ctx.ped) or nil
@@ -762,6 +769,22 @@ function AI.tick(ctx,dt)
         return
     end
 
+    -- Prioritize getting back to the customer over chasing a distant enemy.
+    -- Hysteresis prevents alternating between follow and combat at the edge.
+    if ctx.mode=="follow" then
+        ctx.regrouping=d>35 or (ctx.regrouping and d>18)
+        if ctx.regrouping then
+            if ctx.last_target then
+                NPC.clear_tasks(ctx.ped,false)
+                ctx.last_target=nil
+                ctx.command_time=999
+            end
+            next_task(ctx,"regroup","Regrouping with you",function()
+                return follow(ctx.ped,ctx.owner,true)
+            end,3)
+            return
+        end
+    end
     -- Injured guards retreat from confirmed threats and do not become invincible.
     if ctx.mode=="hold" then
         ctx.hold_point=ctx.hold_point or g
@@ -790,6 +813,11 @@ function AI.tick(ctx,dt)
     if t and h<0.25 then
         ctx.last_target=t
         next_task(ctx,"retreat","Injured; retreating",function()
+            if ctx.mode=="hold" and ctx.hold_point then
+                local q=ctx.hold_point
+                return call("TASK::TASK_GO_TO_COORD_ANY_MEANS","h,v3,f32,h,b,u32,f32->",
+                    ctx.ped,q.x,q.y,q.z,2.0,ZERO_HANDLE,false,0,1.5)
+            end
             return NPC.set_flee_from_player(ctx.ped,t)
         end,4)
         return
@@ -821,10 +849,7 @@ function AI.tick(ctx,dt)
             end,4)
         end
     elseif v and d<15 and (speed(v) or math.huge)<1 then
-        local seat=nil
-        for i=0,5 do
-            if read("VEHICLE::IS_VEHICLE_SEAT_FREE","h,i32->b",v,i)==true then seat=i; break end
-        end
+        local seat=free_passenger_seat(v)
         if seat~=nil then
             if ctx.board_vehicle~=v then ctx.command_time=999 end
             ctx.board_vehicle=v
