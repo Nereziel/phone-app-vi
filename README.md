@@ -8,7 +8,7 @@ A VISE Luau phone app for on-demand paid NPC services. Version 0.8 adds a medica
 
 Copy this repository's `scripts/` tree into the VISE runner's `scripts/` directory, preserving the `lib/` and `icons/` subdirectories. Do not remove the upstream VISE libraries. Use VISE 0.5.0 with the native bridge, phone_app, npc_director, world_nav and the stock UI kit (ui_kit_draw.luau, ui_kit_font.luau and ui_kit_atlas.png). Vice Services does not require enable_overlay. Keep existing settings for other mods.
 
-Open the in-game phone and select Vice Services. Use the phone toolkit's keyboard or controller navigation. Select Bodyguard, choose an arrival mode and confirm. The default price is $500 for ten minutes of active service. The in-game bank account is debited only after arrival; orders that fail before arrival are not charged.
+Open the in-game phone and select Vice Services. Use the phone toolkit's keyboard or controller navigation. Select Bodyguard, choose the duration and equipment, and order by bank. Arrival is automatic. The default price is $500 for ten minutes of active service. The in-game bank account is debited only after arrival; orders that fail before arrival are not charged.
 
 ## Medical
 
@@ -43,7 +43,7 @@ The design draws on [Kerosene](https://github.com/ACDevkit/Kerosene/blob/HEAD/sr
 - Outdoors, vehicle arrivals require a road node within 22 m and 4 m vertically. Otherwise the guard walks. A vehicle already requested from the game cannot be recalled.
 - Backup patrols require an outdoor zone, including when moving the zone. If the interior query fails, new orders are unavailable.
 
-## Arrival modes
+## Automatic arrival
 
 | Mode | Auto selection weight | Model pool |
 | --- | ---: | --- |
@@ -52,15 +52,28 @@ The design draws on [Kerosene](https://github.com/ACDevkit/Kerosene/blob/HEAD/sr
 | Scooter | 10% | Boomazoom mobility scooter |
 | On foot | Fallback or manual | Private security bodyguard |
 
-Auto selects the category and a random starting model from its pool. Manual selection fixes the category but still varies the model. Vehicle models are checked through VISE. A road node is chosen away from the customer; if no usable vehicle/road is found, the dispatcher attempts a pedestrian arrival. Arrival can be cancelled before payment. The app displays the selected model and current AI state.
+The dispatcher chooses the category and a random starting model from its pool automatically. The phone no longer asks for an arrival vehicle. Vehicle models are checked through VISE. A road node is chosen away from the customer; if no usable vehicle/road is found, the dispatcher attempts a pedestrian arrival. Arrival can be cancelled before payment. The app displays the selected model and current AI state.
+
+## Orders and pricing
+
+Bodyguard, Backup and Chauffeur offer 10, 20 or 30 minutes. Bodyguard and Backup default to 10 minutes; Chauffeur defaults to 20 minutes. The base rate is proportional to duration, and Bodyguard equipment surcharges are flat per order:
+
+| Equipment | Extra |
+| --- | ---: |
+| Standard | $0 |
+| Armor | $300 |
+| Rifle (availability-dependent) | $500 |
+| Rifle + Armor (availability-dependent) | $800 |
+
+The final quote is calculated from the selected options and copied to the order context. The exact quoted bank debit is attempted only when the service is ready. Gear fees are configurable. Backup still offers a meaningful patrol radius, Chauffeur a driving style, and Medical remains a single visit. All orders continue to use only the bank account.
 
 ## Bodyguard appearance and gear
 
 Each order randomly starts from a curated roster of eight private-security and security-guard models, including three female variants. Before dispatch, VISE checks that the model is a valid ped in the running build. Set `CONFIG.model` to a specific model name or 64-bit key to disable random appearance. Clothing comes from the chosen model; individual clothing presets are not forced.
 
 - Suitable existing pistols or SMGs are retained when ownership is confirmed. Otherwise the app requests the documented `lo_police_officer` collection. That collection has been observed to yield the Klose K17. The phone reports the best weapon read back from the ped, not a guessed grant.
-- A 60% chance of one-time armour supplementation uses 35–75% of each supported zone's reported capacity, never reducing existing armour. No armour is added if the model reports no usable capacity. Armour is not replenished in combat.
-- Individual weapon grants are not randomized yet: the supplied weapon keys identify items, not the asynchronous grant protocol or weapon collections. Different native model equipment may produce different weapons.
+- Standard equipment preserves native armor; the optional free supplementation chance defaults to zero. Premium Armor fills up to 90% of each supported zone, without reducing existing armor, and requires at least 80% of total supported capacity at activation. No capacity is invented, armor is not replenished in combat, and this does not guarantee a visible vest.
+- Rifle orders try a validated high-end/tactical roster and require actual possession of a catalogued assault rifle. `CONFIG.rifle_loadout` can optionally specify an independently verified rifle collection (not an individual weapon spec). No reliable rifle collection or safe general-purpose Luau item-grant bridge is known here; the option is explicitly marked availability-dependent. If the requested rifle or armor cannot be confirmed, the order ends without a debit. The guard attempts to equip its owned rifle when engaging an enemy.
 - Appearance, weapon and current armour value are shown on the order page. Unknown equipment is reported as unconfirmed.
 
 ## Protection behavior and reliability
@@ -74,7 +87,7 @@ Each order randomly starts from a curated roster of eight private-security and s
 
 ## Backup - area security
 
-Select **Backup** in the phone app, choose a patrol radius (40, 60 or 90 m), and confirm. Default cost: $2,500 for 10 minutes. A team of four NPCs from the curated security roster is deployed at separated pedestrian positions in a fixed zone centred on the customer's location when the order is submitted. The app attempts to mark the radius on the map. This version deploys the team on foot; it does not dispatch a shared vehicle.
+Select **Backup** in the phone app, choose a duration and patrol radius (40, 60 or 90 m), and confirm. Default cost: $2,500 for 10 minutes. A team of four NPCs from the curated security roster is deployed at separated pedestrian positions in a fixed zone centred on the customer's location when the order is submitted. The app attempts to mark the radius on the map. This version deploys the team on foot; it does not dispatch a shared vehicle.
 
 - The team patrols its assigned posts and engages confirmed attackers of the customer (while inside the zone) or team members, rather than neutral NPCs.
 - If a guard or target leaves the boundary, the AI clears its combat task and issues a return-to-zone task. The engine can still temporarily carry NPCs across the boundary.
@@ -83,7 +96,7 @@ Select **Backup** in the phone app, choose a patrol radius (40, 60 or 90 m), and
 - The team is charged only when all four members are present in the zone and their equipment is confirmed (when armed is enabled). Cancelled or failed deployments are not charged.
 - The chauffeur, bodyguard and one backup team can run simultaneously. Open any active service from the home menu to manage it independently.
 
-Controls: arrow keys or D-pad to select; left/right to change arrival or radius; Enter/A to confirm; Backspace/B to return. The app keeps orders running when the phone is closed.
+Controls: arrow keys or D-pad to select; left/right to change duration, equipment or service options; Enter/A to confirm; Backspace/B to return. The app keeps orders running when the phone is closed.
 
 ### Phone input isolation
 

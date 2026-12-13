@@ -5,6 +5,7 @@ local VehicleSpawn = require("vcser_vehicle_spawn")
 
 local Location = require("vcser_location")
 local Protection = require("vcser_protection")
+local Gear = require("vcser_equipment")
 local AI = {}
 AI.transports = {"Auto", "Car", "Motorcycle", "Scooter", "On foot"}
 -- Model keys from the VISE vehicle and ped catalogs. Scooter = mobility scooter.
@@ -36,6 +37,15 @@ local roster = {
     {model="s_f_x_di_privatesecurity_00", label="Private security (F)"},
     {model="s_m_x_aa_securityguard_00", label="Security guard (M)"},
     {model="s_f_x_aa_securityguard_00", label="Security guard (F)"},
+}
+-- Try high-end security/tactical models for rifle orders. Their actual
+-- equipment and non-police alignment are checked after spawning.
+local tactical_roster = {
+    {model="s_m_x_aa_privatesecurityhighend_00",label="High-end security (M)"},
+    {model="s_f_x_aa_privatesecurityhighend_00",label="High-end security (F)"},
+    {model="s_m_x_ca_tacticallight_00",label="Tactical security"},
+    {model="s_m_x_kc_tacticallight_00",label="Tactical security"},
+    {model="s_m_x_vb_tacticallight_00",label="Tactical security"},
 }
 -- Weapon-spec keys present in the supplied weapon list and VISE catalog.
 -- These describe existing weapons, not arbitrary asynchronous give-item requests.
@@ -102,8 +112,8 @@ end
 local function finite(n)
     return type(n) == "number" and n == n and math.abs(n) < 1000000
 end
-local function choose_guard(config)
-    local candidates=roster
+local function choose_guard(config,gear)
+    local candidates=gear and gear.rifle and tactical_roster or roster
     if type(config.model)=="string" and #config.model>0 then
         candidates={{model=config.model,label="Custom bodyguard"}}
     end
@@ -137,7 +147,14 @@ local function setup_equipment(ctx)
     local key=held_weapon(ctx.ped)
     -- Preserve suitable personal equipment when it exists; otherwise request
     -- the documented security fallback. No guessed item-task type tokens.
-    if not ctx.armed then
+    if ctx.gear and ctx.gear.rifle then
+        ctx.loadout_name="Rifle check"
+        local rifle=Gear.rifle(ctx.ped)
+        if not rifle and ctx.rifle_loadout then
+            local accepted=NPC.give_loadout(ctx.ped,ctx.rifle_loadout)
+            ctx.loadout_name=accepted and "Rifle collection" or "Rifle collection unavailable"
+        end
+    elseif not ctx.armed then
         ctx.loadout_name="Natural equipment"
     elseif key and personal_weapons[key] then
         ctx.loadout_name="Personal equipment"
@@ -155,7 +172,9 @@ local function setup_equipment(ctx)
     -- Optional, one-time partial armour fill, only within positive per-zone
     -- capacity reported by the game. Do not invent capacity or refill in combat.
     local caps={}
-    if math.random()<ctx.armour_chance then
+    if ctx.gear and ctx.gear.armor then
+        Gear.apply_armor(ctx.ped)
+    elseif math.random()<ctx.armour_chance then
         local fraction=math.random(35,75)/100
         for zone=0,5 do
             local cap=read("PED::_GET_PED_MAX_ARMOUR_ON_BODY_PART","h,i32->f32",ctx.ped,zone)
@@ -177,6 +196,14 @@ local function update_equipment(ctx,dt)
     ctx.gear_poll=ctx.gear_poll+dt
     if ctx.gear_poll<(ctx.gear_elapsed>5 and 2 or 0.5) then return end
     ctx.gear_poll=0
+    if ctx.gear and ctx.gear.rifle then
+        local key,label=Gear.rifle(ctx.ped)
+        ctx.weapon_confirmed=key~=nil
+        ctx.rifle_key=key
+        ctx.weapon_name=label or "Rifle not confirmed"
+        ctx.gear_pending=not key and ctx.gear_elapsed<12
+        return
+    end
     local key=held_weapon(ctx.ped)
     if key then
         ctx.weapon_confirmed=true
@@ -194,11 +221,27 @@ local function update_equipment(ctx,dt)
 end
 
 local function equipment_ready(ctx)
-    if not ctx.armed then return true end
-    if ctx.weapon_confirmed and not ctx.gear_pending then return true end
-    if not ctx.gear_pending or (ctx.gear_elapsed or 0)>=30 then return false,"Bodyguard weapon unavailable" end
-    ctx.ai_status="Confirming equipment"
-    return false
+    if ctx.gear and ctx.gear.rifle then
+        local key,label=Gear.rifle(ctx.ped)
+        if not key then
+            if not ctx.gear_pending or (ctx.gear_elapsed or 0)>=12 then return false,"Requested rifle unavailable" end
+            ctx.ai_status="Confirming rifle"
+            return false
+        end
+        ctx.rifle_key=key
+        ctx.weapon_name=label
+        ctx.weapon_confirmed=true
+        ctx.gear_pending=false
+    elseif ctx.armed and not (ctx.weapon_confirmed and not ctx.gear_pending) then
+        if not ctx.gear_pending or (ctx.gear_elapsed or 0)>=30 then return false,"Bodyguard weapon unavailable" end
+        ctx.ai_status="Confirming equipment"
+        return false
+    end
+    if ctx.gear and ctx.gear.armor then
+        if not Gear.armor_ready(ctx.ped) then return false,"Requested body armor unavailable" end
+        read_armour(ctx)
+    end
+    return true
 end
 
 local function pos(h)
@@ -372,7 +415,8 @@ function AI.begin(ctx,config)
     tracing=config.bodyguard_trace==true or config.bodyguard_diagnostic==true
     ctx.diagnostic=config.bodyguard_diagnostic==true
     trace("begin; requested transport="..tostring(ctx.transport).." diagnostic="..tostring(ctx.diagnostic))
-    ctx.armed=config.armed~=false
+    ctx.armed=config.armed~=false or (ctx.gear and ctx.gear.rifle==true)
+    ctx.rifle_loadout=config.rifle_loadout
     ctx.armour_chance=math.clamp(tonumber(config.armour_chance) or 0.6,0,1)
     ctx.mode="follow"
     ctx.proactive=config.proactive_defense~=false
@@ -385,7 +429,7 @@ function AI.begin(ctx,config)
     ctx.scan_timer=0
     ctx.last_target=nil
     local model_config=ctx.diagnostic and {model=config.model or "s_m_x_privatesecuritybodyguard_00"} or config
-    ctx.model,ctx.guard_name=choose_guard(model_config)
+    ctx.model,ctx.guard_name=choose_guard(model_config,not ctx.diagnostic and ctx.gear or nil)
     if not ctx.model then ctx.failure="No available bodyguard model"; return end
     trace("selected NPC model "..ctx.model)
     if ctx.diagnostic then on_foot(ctx,"Diagnostic: walking"); return end
@@ -506,6 +550,9 @@ function AI.dispatch(ctx,dt)
     ctx.cast:tick(dt)
     if ctx.failure then return false,ctx.failure end
     update_equipment(ctx,dt)
+    if ctx.gear and ctx.gear.rifle and ctx.gear_pending==false and ctx.weapon_confirmed==false then
+        return false,"Requested rifle unavailable"
+    end
     if not alive(ctx.owner) then return false,"Customer unavailable" end
     if ctx.cancelled then
         ctx.ai_status="Cancelling order"
@@ -831,6 +878,9 @@ function AI.tick(ctx,dt)
             vise.log("Vice Services bodyguard: defending "..(rank==2 and "self" or "customer"))
         end
         next_task(ctx,"protect","Defending you",function()
+            if ctx.rifle_key and Gear.rifle(ctx.ped)==ctx.rifle_key then
+                call("WEAPON::SET_CURRENT_PED_WEAPON","h,u32,b,i32,b,b,i32->",ctx.ped,ctx.rifle_key,true,0,false,false,0)
+            end
             return Protection.engage(ctx,ctx.ped,t)
         end,1.2)
         return

@@ -1,4 +1,4 @@
--- Vice Services v0.8 | VISE Luau
+-- Vice Services v0.9 | VISE Luau
 -- Install: copy the repository scripts/ tree into <runner>/scripts/.
 -- Requires the upstream phone_app, npc_director and world_nav modules.
 local Display = require("vcser_display")
@@ -9,6 +9,7 @@ local Medical = require("vcser_medical")
 local Driver = require("vcser_chauffeur")
 local BackupAI = require("vcser_backup_ai")
 local Payments = require("vcser_payments")
+local Order = require("vcser_order")
 local PhoneInput = require("vcser_phone_input")
 local WorldNav = require("world_nav")
 local Markers = require("vcser_markers")
@@ -19,11 +20,14 @@ local CONFIG = {
     -- a 64-bit model key fixes the roster to that model instead.
     model = nil,
     price = 500,
-    duration = 600, -- seconds of active script time
+    duration = 600, -- base rate period (10 minutes)
+    armor_fee = 300, -- one-time bodyguard equipment surcharge
+    rifle_fee = 500, -- one-time bodyguard equipment surcharge
+    rifle_loadout = nil, -- optional independently verified rifle collection hash/name; not a weapon spec key
     armed = true, -- keep suitable personal weapons or request standard loadout
     proactive_defense = true, -- react to hostile relationships before damage
     defend_wanted_police = true, -- false: neutral police require confirmed attack evidence
-    armour_chance = 0.6, -- chance to supplement existing supported armour zones
+    armour_chance = 0, -- optional free standard-gear armor supplementation; premium is separate
     bodyguard_vehicle_arrival = true, -- false: pedestrian arrival only
     bodyguard_trace = true, -- temporary dispatch diagnostics in vise.log
     bodyguard_diagnostic = false, -- true: free on-foot spawn/follow test only
@@ -69,7 +73,8 @@ local bodyguard = {
     label = "Bodyguard",
     price = CONFIG.price,
     duration = CONFIG.duration,
-    transports = BodyguardAI.transports,
+    flex_time = true, term_default = 1,
+    armor_fee = CONFIG.armor_fee, rifle_fee = CONFIG.rifle_fee,
     begin = function(ctx) BodyguardAI.begin(ctx, CONFIG) end,
     dispatch = BodyguardAI.dispatch,
     tick = BodyguardAI.tick,
@@ -83,6 +88,7 @@ local backup = {
     label = "Backup",
     price = CONFIG.backup_price,
     duration = CONFIG.backup_duration,
+    flex_time = true, term_default = 1,
     transports = BackupAI.radii,
     options_label = "Patrol radius",
     options_default = 2,
@@ -98,6 +104,7 @@ table.insert(services, backup)
 table.insert(services, {
     id="chauffeur", label="Chauffeur",
     price=CONFIG.chauffeur_price, duration=CONFIG.chauffeur_duration,
+    flex_time=true, term_default=2,
     transports=Driver.styles, options_label="Driving style", options_default=2,
     begin=Driver.begin, dispatch=Driver.dispatch, tick=Driver.tick,
     stop=Driver.stop, cancel=Driver.cancel, command=Driver.command,
@@ -117,6 +124,8 @@ local status = "Ready"
 local page = "home"
 local selected_service = nil
 local transport_index = 1
+local term_index = 1
+local gear_index = 1
 local dirty = true
 local pending_action = nil
 local tile_id = nil
@@ -156,21 +165,24 @@ local function is_friendly(ped)
     return false
 end
 
-local function request(service, transport)
+local function request(service, term, gear, option)
     if orders[service.id] then notice("Service already ordered"); return end
     -- Keep native spawn queues and before/after snapshots from overlapping.
     for _,other in pairs(orders) do
         if other.state=="dispatch" then notice("Wait for the current dispatch"); return end
     end
+    local quote, why=Order.quote(service,term,gear,option)
+    if not quote then notice(why); return end
     local owner = player()
     if not owner then notice("Service unavailable"); return end
     if not (service.id=="bodyguard" and CONFIG.bodyguard_diagnostic) then
-        local allowed, available, reason = Payments.can_charge(service.price)
+        local allowed, available, reason = Payments.can_charge(quote.price)
         balance = available
         if not allowed then notice(reason); return end
     end
-    local ctx = { service = service, owner = owner, state = "dispatch", remaining = service.duration,
-        transport = transport, is_friendly = is_friendly,
+    local ctx = { service = service, owner = owner, state = "dispatch", remaining = quote.duration,
+        price = quote.price, duration = quote.duration, gear = quote.gear,
+        transport = quote.transport, is_friendly = is_friendly,
         guard = function() return orders.bodyguard end }
     orders[service.id] = ctx
     focus_id = service.id; page = "detail"
@@ -193,17 +205,17 @@ local function advance(ctx, dt)
         if ctx.diagnostic then finish(ctx,"Diagnostic ended; no charge"); return end
         vise.log("Vice Services: confirming bank payment for "..ctx.service.id)
         -- Charge only after the service confirms arrival/readiness.
-        local paid, after, reason = Payments.charge(ctx.service.price)
+        local paid, after, reason = Payments.charge(ctx.price)
         balance = after
         if ctx.service.oneShot then
             -- Treatment is complete. Always let the crew leave, even on a failed debit.
             ctx.state="active"
-            if paid then ctx.paid_amount=ctx.service.price else ctx.paymentError=reason end
+            if paid then ctx.paid_amount=ctx.price else ctx.paymentError=reason end
             notice(paid and ("Health +"..ctx.healed) or reason)
             return
         end
         if not paid then finish(ctx, reason); return end
-        ctx.paid_amount = ctx.service.price
+        ctx.paid_amount = ctx.price
         ctx.state = "active"
         notice(ctx.service.label .. " active")
         return
@@ -233,40 +245,67 @@ local function rebuild()
     }
     if page == "confirm" and selected_service and not orders[selected_service.id] then
         local service = selected_service
-        table.insert(rows, { kind = "header", label = "Confirm order" })
-        table.insert(rows, { kind = "info", label = service.oneShot and "Medical / one visit" or service.label .. " / " .. tostring(math.floor(service.duration / 60)) .. " min" })
-        local owner = player()
-        local interior = owner and Location.of(owner)
-        local outside = interior == 0
-        local available = interior ~= nil and (outside or service.id=="bodyguard")
+        table.insert(rows, {kind="header",label=service.label})
+        local owner=player()
+        local interior=owner and Location.of(owner)
+        local outside=interior==0
+        local available=interior~=nil and (outside or service.id=="bodyguard")
+        local diagnostic=service.id=="bodyguard" and CONFIG.bodyguard_diagnostic
+        local quote,why=Order.quote(service,term_index,gear_index,transport_index)
         if not available then
-            table.insert(rows, {kind="info", label=interior and (service.oneShot and "Wait outside near a road" or service.id=="chauffeur" and "Park outside first" or "Backup needs an outdoor zone") or "Location unavailable"})
-        elseif not outside then
-            table.insert(rows, {kind="info", label="Indoors: on foot only"})
-        elseif service.transports then
-            table.insert(rows, {kind = "choice", label = service.options_label or "Arrival", choices = service.transports,
-                value = transport_index, on_change = function(v) transport_index = v end})
+            table.insert(rows,{kind="info",label=interior and (service.oneShot and "Wait outside near a road" or service.id=="chauffeur" and "Park outside first" or "Backup needs an outdoor zone") or "Location unavailable"})
+        elseif diagnostic then
+            table.insert(rows,{kind="info",label="Free pedestrian test"})
+        else
+            if service.flex_time then
+                table.insert(rows,{kind="choice",label="Duration",choices=Order.term_labels,value=term_index,
+                    on_change=function(v) term_index=v; dirty=true end})
+            elseif service.oneShot then
+                table.insert(rows,{kind="info",label="One visit"})
+            end
+            if service.id=="bodyguard" then
+                table.insert(rows,{kind="choice",label="Equipment",choices=Order.gear_labels,value=gear_index,
+                    on_change=function(v) gear_index=v; dirty=true end})
+                if quote and quote.gear and quote.gear.surcharge>0 then
+                    table.insert(rows,{kind="info",label="Gear fee: $"..quote.gear.surcharge})
+                end
+                if quote and quote.gear and quote.gear.rifle then
+                    table.insert(rows,{kind="info",label="* Rifle subject to availability"})
+                end
+                table.insert(rows,{kind="info",label=outside and "Arrival: automatic" or "Indoor arrival: on foot"})
+            elseif service.transports then
+                table.insert(rows,{kind="choice",label=service.options_label or "Options",choices=service.transports,
+                    value=transport_index,on_change=function(v) transport_index=v; dirty=true end})
+            end
+            if service.oneShot then
+                table.insert(rows,{kind="info",label="Wait on foot near a road"})
+            elseif service.id=="chauffeur" then
+                table.insert(rows,{kind="info",label="Order from your parked car"})
+                table.insert(rows,{kind="info",label="Exit, then board as passenger"})
+            end
         end
-        if available and service.oneShot then
-            table.insert(rows, {kind="info", label="Wait on foot near a road"})
-            table.insert(rows, {kind="info", label="Pay after treatment"})
-        elseif available and service.id=="chauffeur" then
-            table.insert(rows, {kind="info", label="Order from your parked car"})
-            table.insert(rows, {kind="info", label="Exit, then board as passenger"})
-        end
-        if available then
-            local diagnostic = service.id=="bodyguard" and CONFIG.bodyguard_diagnostic
-            table.insert(rows, action(diagnostic and "Run diagnostic" or "Pay by bank", diagnostic and "No charge" or "$" .. service.price, function()
-                pending_action = { kind = "hire", service = service,
-                    transport = service.transports and (outside and service.transports[transport_index] or "On foot") }
-                page = "home"; selected_service = nil; dirty = true
-            end))
+        if available and quote then
+            table.insert(rows,{kind="info",label=diagnostic and "No payment" or "Charged on successful service"})
+            if not diagnostic and balance~=nil and balance<quote.price then
+                table.insert(rows,{kind="info",label="Insufficient bank funds"})
+            else
+                table.insert(rows,action(diagnostic and "Run diagnostic" or "Order / Pay by bank",
+                    diagnostic and "Free" or "$"..quote.price,function()
+                        pending_action={kind="hire",service=service,term=term_index,gear=gear_index,option=transport_index}
+                        page="home";selected_service=nil;dirty=true
+                    end))
+            end
+        elseif available and why then
+            table.insert(rows,{kind="info",label=why})
         end
         table.insert(rows, action("Back", nil, function() page = "home"; selected_service = nil; dirty = true end))
     elseif page == "detail" and order then
         local id = order.service.id
         table.insert(rows, { kind = "header", label = order.service.label })
         table.insert(rows, {kind = "info", label = order.ai_status or "Preparing service"})
+        if order.gear and not order.diagnostic then
+            table.insert(rows,{kind="info",label="Equipment: "..order.gear.label})
+        end
         if order.guard_name then
             table.insert(rows, {kind = "info", label = order.guard_name})
         end
@@ -292,6 +331,9 @@ local function rebuild()
             end
         end
         if order.state == "dispatch" then
+            if not order.diagnostic then
+                table.insert(rows,{kind="info",label="Order: $"..order.price..(order.duration and (" / "..math.floor(order.duration/60).." min") or "")})
+            end
             if order.canBoard and not order.cancelled then
                 table.insert(rows, action("Board as passenger", nil, function()
                     pending_action = {kind="driver", id=id, command="board"}
@@ -345,7 +387,8 @@ local function rebuild()
                 if orders[s.id] then
                     focus_id = s.id; page = "detail"
                 else
-                    selected_service = s; transport_index = s.options_default or 1; page = "confirm"
+                    selected_service = s; transport_index = s.options_default or 1
+                    term_index=s.term_default or 1; gear_index=1; page = "confirm"
                 end
                 dirty = true
             end))
@@ -413,7 +456,7 @@ vise.on_tick(function(dt)
         if pending_action then
             local cmd = pending_action; pending_action = nil
             local ctx = cmd.id and orders[cmd.id] or nil
-            if cmd.kind == "hire" then request(cmd.service, cmd.transport)
+            if cmd.kind == "hire" then request(cmd.service,cmd.term,cmd.gear,cmd.option)
             elseif cmd.kind == "cancel" and ctx and ctx.state == "dispatch" and ctx.service.cancel then
                 local ok,err=pcall(ctx.service.cancel,ctx)
                 if not ok then finish(ctx,"Cancellation failed"); vise.log(tostring(err)) else dirty=true end
