@@ -18,6 +18,8 @@ local CONFIG = {
     duration = 600, -- seconds of active script time
     armed = true, -- keep suitable personal weapons or request standard loadout
     armour_chance = 0.6, -- chance to supplement existing supported armour zones
+    bodyguard_trace = true, -- temporary dispatch diagnostics in vise.log
+    bodyguard_diagnostic = false, -- true: free on-foot spawn/follow test only
     backup_price = 2500,
     backup_duration = 600,
     phone_input = "standard", -- standard (arrows / pad) or numpad (separate keys)
@@ -128,9 +130,11 @@ local function request(service, transport)
     if orders[service.id] then notice("Service already ordered"); return end
     local owner = player()
     if not owner then notice("Service unavailable"); return end
-    local allowed, available, reason = Payments.can_charge(service.price)
-    balance = available
-    if not allowed then notice(reason); return end
+    if not (service.id=="bodyguard" and CONFIG.bodyguard_diagnostic) then
+        local allowed, available, reason = Payments.can_charge(service.price)
+        balance = available
+        if not allowed then notice(reason); return end
+    end
     local ctx = { service = service, owner = owner, state = "dispatch", remaining = service.duration,
         transport = transport, is_friendly = is_friendly }
     orders[service.id] = ctx
@@ -151,6 +155,8 @@ local function advance(ctx, dt)
         if err then finish(ctx,err .. "; no charge"); return end
         if not ready then return end
         if ctx.cancelled then finish(ctx,"Order cancelled; no charge"); return end
+        if ctx.diagnostic then finish(ctx,"Diagnostic ended; no charge"); return end
+        vise.log("Vice Services: confirming bank payment for "..ctx.service.id)
         -- Charge only after the service confirms arrival/readiness.
         local paid, after, reason = Payments.charge(ctx.service.price)
         balance = after
@@ -185,7 +191,8 @@ local function rebuild()
             table.insert(rows, {kind = "choice", label = service.options_label or "Arrival", choices = service.transports,
                 value = transport_index, on_change = function(v) transport_index = v end})
         end
-        table.insert(rows, action("Pay by bank", "$" .. service.price, function()
+        local diagnostic = service.id=="bodyguard" and CONFIG.bodyguard_diagnostic
+        table.insert(rows, action(diagnostic and "Run diagnostic" or "Pay by bank", diagnostic and "No charge" or "$" .. service.price, function()
             pending_action = { kind = "hire", service = service,
                 transport = service.transports and service.transports[transport_index] or nil }
             page = "home"; selected_service = nil; dirty = true
@@ -245,7 +252,7 @@ local function rebuild()
         for _, service in ipairs(services) do
             local s = service
             local active = orders[s.id]
-            table.insert(rows, action(s.label, active and (active.state == "active" and "Active" or "Dispatching") or "$" .. s.price, function()
+            table.insert(rows, action(s.label, active and (active.state == "active" and "Active" or "Dispatching") or (s.id=="bodyguard" and CONFIG.bodyguard_diagnostic and "Test" or "$" .. s.price), function()
                 if orders[s.id] then
                     focus_id = s.id; page = "detail"
                 else

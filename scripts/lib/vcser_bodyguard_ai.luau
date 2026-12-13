@@ -47,8 +47,41 @@ local personal_weapons = {
     [0x241C85A2]="Wortham W-10", [0x817F229B]="Zhang Wu Type 9",
 }
 local ZERO = "0x0000000000000000"
+local ZERO_HANDLE = string.rep("\0",16)
+local tracing = false
+local traced = {
+    ["STREAMING::IS_MODEL_A_PED"]=true,
+    ["STREAMING::IS_MODEL_A_VEHICLE"]=true,
+    ["STREAMING::REQUEST_MODEL"]=true,
+    ["PATH::GET_CLOSEST_VEHICLE_NODE_WITH_HEADING"]=true,
+    ["PATH::_FIND_CLOSEST_NAVMESH_POINT"]=true,
+    ["VEHICLE::GET_CLOSEST_VEHICLE"]=true,
+    ["VISE::_CREATE_VEHICLE"]=true,
+    ["PED::SET_PED_INTO_VEHICLE"]=true,
+    ["VEHICLE::SET_VEHICLE_ENGINE_ON"]=true,
+    ["TASK::TASK_VEHICLE_DRIVE_TO_COORD"]=true,
+    ["TASK::TASK_VEHICLE_TEMP_ACTION"]=true,
+    ["TASK::TASK_LEAVE_ANY_VEHICLE"]=true,
+    ["TASK::TASK_ENTER_VEHICLE"]=true,
+    ["TASK::TASK_FOLLOW_TO_OFFSET_OF_ENTITY"]=true,
+    ["WEAPON::GET_BEST_PED_WEAPON"]=true,
+    ["WEAPON::IS_WEAPON_VALID"]=true,
+    ["WEAPON::HAS_PED_GOT_WEAPON"]=true,
+    ["PED::_GET_PED_MAX_ARMOUR_ON_BODY_PART"]=true,
+    ["PED::_GET_PED_ARMOUR_ON_BODY_PART"]=true,
+    ["PED::_GET_PED_TOTAL_ARMOUR"]=true,
+    ["PED::_FORCE_SET_PED_ARMOUR_ON_BODY_PART"]=true,
+    ["PED::SET_PED_RELATIONSHIP_GROUP_HASH"]=true,
+    ["ENTITY::SET_VEHICLE_AS_NO_LONGER_NEEDED"]=true,
+}
+local function trace(message)
+    if tracing then vise.log("Vice Services bodyguard: "..message) end
+end
 local function call(name, sig, ...)
-    return pcall(vise.native.call, name, sig, ...)
+    if tracing and traced[name] then trace("calling "..name.." ["..sig.."]") end
+    local ok,a,b,c = pcall(vise.native.call, name, sig, ...)
+    if tracing and traced[name] and not ok then trace("native error "..name..": "..tostring(a)) end
+    return ok,a,b,c
 end
 local function read(name, sig, ...)
     local ok, a, b, c = call(name, sig, ...)
@@ -56,7 +89,7 @@ local function read(name, sig, ...)
     return nil
 end
 local function valid(h)
-    return type(h) == "string" and vise.native.handle_valid(h)
+    return type(h) == "string" and #h==16 and h~=ZERO_HANDLE and vise.native.handle_valid(h)
 end
 local function exists(h)
     return valid(h) and read("ENTITY::DOES_ENTITY_EXIST", "h->b", h) == true
@@ -107,7 +140,9 @@ local function setup_equipment(ctx)
     elseif key and personal_weapons[key] then
         ctx.loadout_name="Personal equipment"
     else
+        trace("requesting NPC weapon collection")
         local accepted=NPC.give_loadout(ctx.ped,NPC.LOADOUTS.POLICE_OFFICER)
+        trace("weapon collection accepted="..tostring(accepted))
         ctx.loadout_name=accepted and "Standard loadout" or "Loadout unavailable"
     end
     ctx.weapon_name="Checking..."
@@ -199,6 +234,7 @@ local function release_vehicle(ctx)
     ctx.ride = nil
 end
 local function state(ctx,name,status)
+    if ctx.ai~=name then trace("state "..tostring(ctx.ai).." -> "..name) end
     ctx.ai = name
     ctx.phase_time = 0
     ctx.command_time = 0
@@ -262,18 +298,22 @@ local function on_foot(ctx,reason)
     ctx.actual_transport="On foot"
     ctx.vehicle_name=nil
     state(ctx,"spawn_ped",reason or "Approaching on foot")
+    trace("queueing NPC model "..tostring(ctx.model))
     ctx.cast:spawn_async({model=ctx.model,x=q.x,y=q.y,z=q.z,heading=0,
         snap_ground=true,behavior="none",block_non_temp_events=false,
         search_radius=3,timeout_ms=15000,tag="vice_guard"},function(ped,err)
+        trace("NPC spawn callback: "..(ped and "handle received" or tostring(err)))
         ctx.spawn_result={ped=ped,error=err}
     end)
 end
 local function spawn_driver(ctx)
     local p=ctx.spawn
     state(ctx,"spawn_ped","Preparing driver")
+    trace("queueing NPC model "..tostring(ctx.model))
     ctx.cast:spawn_async({model=ctx.model,x=p.x+2,y=p.y+2,z=p.z,
         heading=p.heading,snap_ground=true,behavior="none",block_non_temp_events=false,
         search_radius=3,timeout_ms=15000,tag="vice_guard"},function(ped,err)
+        trace("NPC spawn callback: "..(ped and "handle received" or tostring(err)))
         ctx.spawn_result={ped=ped,error=err}
     end)
 end
@@ -303,6 +343,9 @@ local function start_ride(ctx,transport)
 end
 
 function AI.begin(ctx,config)
+    tracing=config.bodyguard_trace==true or config.bodyguard_diagnostic==true
+    ctx.diagnostic=config.bodyguard_diagnostic==true
+    trace("begin; requested transport="..tostring(ctx.transport).." diagnostic="..tostring(ctx.diagnostic))
     ctx.armed=config.armed~=false
     ctx.armour_chance=math.clamp(tonumber(config.armour_chance) or 0.6,0,1)
     ctx.mode="follow"
@@ -313,8 +356,11 @@ function AI.begin(ctx,config)
     ctx.command_time=0
     ctx.scan_timer=0
     ctx.last_target=nil
-    ctx.model,ctx.guard_name=choose_guard(config)
+    local model_config=ctx.diagnostic and {model=config.model or "s_m_x_privatesecuritybodyguard_00"} or config
+    ctx.model,ctx.guard_name=choose_guard(model_config)
     if not ctx.model then ctx.failure="No available bodyguard model"; return end
+    trace("selected NPC model "..ctx.model)
+    if ctx.diagnostic then on_foot(ctx,"Diagnostic: walking"); return end
     local transport=ctx.transport or "Auto"
     if transport=="Auto" then
         local r=math.random(1,100)
@@ -397,6 +443,11 @@ function AI.dispatch(ctx,dt)
             ctx.ped=ctx.spawn_result.ped
             if ctx.cancelled then return false,"Order cancelled" end
             if not alive(ctx.ped) then return false,"Bodyguard spawn failed" end
+            if ctx.diagnostic then
+                trace("diagnostic: NPC alive; skipping gear and vehicle setup")
+                foot_arrival(ctx)
+                return false
+            end
             local relation=read("PED::GET_PED_RELATIONSHIP_GROUP_HASH","h->i32",ctx.owner)
             if type(relation)=="number" then
                 call("PED::SET_PED_RELATIONSHIP_GROUP_HASH","h,u32->",ctx.ped,relation%4294967296)
@@ -443,9 +494,22 @@ function AI.dispatch(ctx,dt)
     elseif ctx.ai=="walk" then
         if not alive(ctx.ped) then return false,"Bodyguard lost before arrival" end
         local d=distance(pos(ctx.ped),p)
+        if ctx.diagnostic then
+            -- Exercise only the basic follow task; never activate or bill a diagnostic.
+            if not ctx.last_goal or ctx.command_time>=3 then
+                ctx.command_time=0; ctx.last_goal=p
+                if not follow(ctx.ped,ctx.owner,true) then return false,"Diagnostic follow failed" end
+                trace("diagnostic follow accepted; distance="..tostring(math.floor(d)))
+            end
+            if d<=5 then trace("diagnostic reached customer"); return false,"Diagnostic completed" end
+            if ctx.phase_time>50 then return false,"Diagnostic arrival timed out" end
+            return false
+        end
         if d<=5 and not vehicle_of(ctx.ped) and not vehicle_of(ctx.owner) then
             if not follow(ctx.ped,ctx.owner,false) then return false,"Follow task unavailable" end
             state(ctx,"follow","Protection active")
+            trace("arrival ready; next step bank payment")
+            tracing=false
             return true
         end
         -- If the customer is in a stationary vehicle, try boarding a free seat.
@@ -461,7 +525,12 @@ function AI.dispatch(ctx,dt)
                     end
                 end
             end
-            if vehicle_of(ctx.ped)==v then state(ctx,"passenger","Riding with you"); return true end
+            if vehicle_of(ctx.ped)==v then
+                state(ctx,"passenger","Riding with you")
+                trace("arrival ready in customer vehicle; next step bank payment")
+                tracing=false
+                return true
+            end
         elseif ctx.command_time>=3 or not ctx.last_goal then
             ctx.command_time=0; ctx.last_goal=p; follow(ctx.ped,ctx.owner,true)
         end
@@ -605,9 +674,12 @@ function AI.cancel(ctx)
     ctx.ai_status="Cancelling order"
 end
 function AI.stop(ctx)
+    trace("cleanup; state="..tostring(ctx.ai))
     release_model(ctx)
     if ctx.ped and exists(ctx.ped) then
-        if is_driver(ctx.ped,ctx.ride) then
+        if ctx.diagnostic then
+            NPC.clear_tasks(ctx.ped,false)
+        elseif is_driver(ctx.ped,ctx.ride) then
             brake(ctx)
         elseif not vehicle_of(ctx.ped) then
             NPC.clear_tasks(ctx.ped,false)
@@ -616,5 +688,6 @@ function AI.stop(ctx)
     end
     if ctx.cast then ctx.cast:cleanup("release") end
     release_vehicle(ctx)
+    tracing=false
 end
 return AI

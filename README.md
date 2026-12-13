@@ -82,6 +82,12 @@ The bridge updates the game inventory balance and attempts to refresh the game's
 
 See [VISE cash API](https://github.com/letilav0/VISE/blob/main/core/include/vise/cash.hpp).
 
+## Bodyguard crash diagnostics
+
+If the game closes during a bodyguard order, preserve the runner's `vise.log` before restarting. `CONFIG.bodyguard_trace = true` logs dispatch stages, risky native calls and the NPC spawn callback. The last logged call is a clue, not proof of the fault: the engine can complete asynchronous requests later.
+
+For an isolated test, set `CONFIG.bodyguard_diagnostic = true` in `scripts/vice_services.luau`, then reload. Order Bodyguard while on foot in an open area. This exercises the basic pedestrian spawn and follow task with a fixed security model (or the configured model). It skips vehicle creation, boarding, gear changes and combat activation. The diagnostic ends on arrival and releases the test NPC without charging the bank. Set the option back to `false` for normal services. The diagnostic is not guaranteed crash-free and has not been tested in-game. The normal dispatch behavior and bank-only payments are unchanged.
+
 ## Compatibility and limitations
 
 Targeted at the VISE 1.0.2.1 native ABI and current phone toolkit. The implementation uses documented model keys, script-tick native calls and aligned buffers. The full in-game behavior has not been tested. Routing, two-wheel driving, boarding, model appearance, gear acquisition and armour semantics need runtime verification. The scooter is a mobility scooter, not a confirmed stand-up kick scooter. Threat detection is a bounded closest-ped scan, not a complete entity enumeration. Vehicle creation is asynchronous and returns no entity handle, so the dispatcher uses a model/position match after a precheck; ownership and late spawn cleanup cannot be guaranteed. Unused vehicles are released rather than deleted. Backup uses bounded closest-ped sampling, asynchronous local NPC creation, and coordinate tasks; patrol routing, radius blips, weapon readiness and engine behavior at the boundary still require in-game testing. Late asynchronous spawns cannot always be reclaimed by the upstream director. The phone content is an overlay; the custom PNG is used for the native app tile.
