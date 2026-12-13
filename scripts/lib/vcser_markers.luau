@@ -1,0 +1,41 @@
+-- WorldNav owns removal retries. Only track handles created for this order.
+local Nav = require("world_nav")
+local Markers = {}
+local solo = {color=0x96085F9C, scale=1.0} -- COLOR_YELLOW
+local team = {color=0x41DD2EAF, scale=0.78} -- COLOR_WHITE
+
+function Markers.clear(ctx)
+    for _,id in pairs(ctx.markers or {}) do Nav.remove_blip(id) end
+    ctx.markers = nil
+end
+
+function Markers.sync(ctx, dt, alive)
+    if ctx.cancelled or ctx.diagnostic then
+        if ctx.markers then Markers.clear(ctx) end
+        return
+    end
+    ctx.markerTimer = (ctx.markerTimer or 0) - dt
+    if ctx.markerTimer > 0 then return end
+    ctx.markerTimer = 0.5
+    local ids = ctx.markers or {}
+    ctx.markers = ids
+    local wanted = {}
+    if ctx.ped then wanted[ctx.ped] = solo end
+    for _,m in ipairs(ctx.members or {}) do wanted[m.ped] = team end
+    for ped,style in pairs(wanted) do
+        if not alive(ped) then
+            wanted[ped] = nil
+        elseif not ids[ped] then
+            ids[ped] = Nav.add_entity_blip(ped, style)
+            if not ids[ped] then ctx.markerTimer = 2 end
+        end
+    end
+    for ped,id in pairs(ids) do
+        if not wanted[ped] then
+            Nav.remove_blip(id)
+            ids[ped] = nil
+        end
+    end
+end
+
+return Markers

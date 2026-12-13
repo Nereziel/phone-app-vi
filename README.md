@@ -2,21 +2,20 @@
 
 ![Vice Services app icon](scripts/icons/vice_services.png)
 
-A VISE Luau phone app for on-demand paid NPC services. Version 0.4 adds a fixed-zone backup team, parallel service management, and a custom phone icon.
+A VISE Luau phone app for on-demand paid NPC services. Version 0.6 adds location-aware arrivals and individual guard blips to the handset app.
 
 ## Installation
 
-Copy this repository's `scripts/` tree into the VISE runner's `scripts/` directory, preserving the `lib/` and `icons/` subdirectories. Do not remove the upstream VISE libraries. The app requires the current VISE phone UI, native bridge, `phone_app`, `npc_director` and its dependencies.
-
-In `vise.ini`:
-
-```ini
-[vise]
-enable_overlay = true
-enable_luau_watch = true
-```
+Copy this repository's `scripts/` tree into the VISE runner's `scripts/` directory, preserving the `lib/` and `icons/` subdirectories. Do not remove the upstream VISE libraries. Use VISE 0.5.0 with the native bridge, phone_app, npc_director, world_nav and the stock UI kit (ui_kit_draw.luau, ui_kit_font.luau and ui_kit_atlas.png). Vice Services does not require enable_overlay. Keep existing settings for other mods.
 
 Open the in-game phone and select Vice Services. Use the phone toolkit's keyboard or controller navigation. Select Bodyguard, choose an arrival mode and confirm. The default price is $500 for ten minutes of active service. The in-game bank account is debited only after arrival; orders that fail before arrival are not charged.
+
+## Location and map
+
+- A yellow blip follows the bodyguard. Smaller white blips follow individual backup members. Set CONFIG.show_guard_blips to false to hide personnel while keeping the patrol radius. Blips use world_nav and are removed on death, cancellation or service cleanup.
+- Indoors, only walking is offered. Dispatch checks the interior again before vehicle creation. It probes walkable points roughly 7 m and then 4 m away, rejects occupied points and other interiors, and limits the height difference to 1.5 m. No suitable point means no charge. Walking activation requires matching interiors and a height difference of at most 1.8 m. These checks cannot guarantee a path through closed doors.
+- Outdoors, vehicle arrivals require a road node within 22 m and 4 m vertically. Otherwise the guard walks. A vehicle already requested from the game cannot be recalled.
+- Backup patrols require an outdoor zone, including when moving the zone. If the interior query fails, new orders are unavailable.
 
 ## Arrival modes
 
@@ -53,11 +52,11 @@ Controls: arrow keys or D-pad to select; left/right to change arrival or radius;
 
 ### Phone input isolation
 
-`scripts/lib/vcser_phone_input.luau` uses the documented frame-local `PAD::DISABLE_CONTROL_ACTION` calls for the game-menu, script-pad and frontend navigation families while the app overlay is open. The raw toolkit input still drives the app. A launch press must be released before in-app navigation starts. On exit, suppression stops after navigation buttons are released (or immediately when the phone closes).
+`scripts/lib/vcser_phone_input.luau` uses the documented frame-local `PAD::DISABLE_CONTROL_ACTION` calls for the game-menu, script-pad and frontend navigation families while the app is open. The raw toolkit input still drives the app. A launch press must be released before in-app navigation starts. On exit, suppression stops after navigation buttons are released (or immediately when the phone closes).
 
 If a runner's stock phone still reacts to arrows or controller buttons, set `CONFIG.phone_input = "numpad"` in `scripts/vice_services.luau` and hot-reload. Use Num Lock and Num 8/2 for navigation, Num 4/6 for choices, Num 5 to select and Num 0 to return. This mode does not read shared phone arrows/Enter/Backspace or controller buttons and does not suppress stock phone controls. It assumes the runner does not separately map the numpad to phone navigation. The footer displays the applicable keys.
 
-The native home tile is supported, but live drawing on the actual 3D phone display and exclusive in-app event routing are not exposed by the current VISE phone API. The PAD suppression is a workaround and must be verified in the running game; some phone UI events may bypass it. See [VISE phone documentation](https://github.com/letilav0/VISE/blob/main/docs/ui/phone.md).
+The home tile launches the app. Following [vise-trailer](https://github.com/bagelshootingvertigo/vise-trailer), the script draws game sprites into a 690 x 1206 render target and assigns it to the handset. The phone_app library handles row selection only. If the handset or its original display cannot be found within two seconds, the app closes and logs the failure without opening a HUD menu. Check vise.log for "Vice Services: phone target" and verify that Back restores the home screen and that navigation does not also move the stock selection.
 
 ## Behavior
 
@@ -90,8 +89,12 @@ Vehicle dispatch no longer calls `VEHICLE::GET_CLOSEST_VEHICLE`, which was ident
 
 For an isolated test, set `CONFIG.bodyguard_diagnostic = true` in `scripts/vice_services.luau`, then reload. Order Bodyguard while on foot in an open area. This exercises the basic pedestrian spawn and follow task with a fixed security model (or the configured model). It skips vehicle creation, boarding, gear changes and combat activation. The diagnostic ends on arrival and releases the test NPC without charging the bank. Set the option back to `false` for normal services. The diagnostic is not guaranteed crash-free and has not been tested in-game. The normal dispatch behavior and bank-only payments are unchanged.
 
+## Offline checks
+
+With Node.js and luau-web installed, run `node tests/services.mjs` from the repository root. Tests use simulated native responses. Verify interior IDs, spawn heights, blip visibility and cleanup in game.
+
 ## Compatibility and limitations
 
-Targeted at the VISE 1.0.2.1 native ABI and current phone toolkit. The implementation uses documented model keys, script-tick native calls and aligned buffers. The full in-game behavior has not been tested. Routing, two-wheel driving, boarding, model appearance, gear acquisition and armour semantics need runtime verification. The scooter is a mobility scooter, not a confirmed stand-up kick scooter. Threat detection is a bounded closest-ped scan, not a complete entity enumeration. Vehicle creation is asynchronous and returns no entity handle, so the dispatcher compares bounded before/after snapshots and confirms a unique new model/position match; ownership and late spawn cleanup cannot be guaranteed. Unused vehicles are released rather than deleted. Backup uses bounded closest-ped sampling, asynchronous local NPC creation, and coordinate tasks; patrol routing, radius blips, weapon readiness and engine behavior at the boundary still require in-game testing. Late asynchronous spawns cannot always be reclaimed by the upstream director. The phone content is an overlay; the custom PNG is used for the native app tile.
+Targeted at the VISE 1.0.2.1 native ABI and current phone toolkit. The implementation uses documented model keys, script-tick native calls and aligned buffers. The full in-game behavior has not been tested. Routing, two-wheel driving, boarding, model appearance, gear acquisition and armour semantics need runtime verification. The scooter is a mobility scooter, not a confirmed stand-up kick scooter. Threat detection is a bounded closest-ped scan, not a complete entity enumeration. Vehicle creation is asynchronous and returns no entity handle, so the dispatcher compares bounded before/after snapshots and confirms a unique new model/position match; ownership and late spawn cleanup cannot be guaranteed. Unused vehicles are released rather than deleted. Backup uses bounded closest-ped sampling, asynchronous local NPC creation, and coordinate tasks; patrol routing, radius blips, weapon readiness and engine behavior at the boundary still require in-game testing. Late asynchronous spawns cannot always be reclaimed by the upstream director. The custom PNG is used for the native app tile.
 
 Upstream documentation: https://github.com/letilav0/VISE

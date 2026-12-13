@@ -1,6 +1,7 @@
 -- Vice Services: fixed-zone backup team (independent of companion AI).
 local NPC = require("npc_director")
 local Nav = require("world_nav")
+local Location = require("vcser_location")
 local Backup = {}
 Backup.radii = {"40 m", "60 m", "90 m"}
 local ZERO = string.rep("\0",16)
@@ -61,7 +62,7 @@ local function make_posts(center,radius,count)
         local found=nil
         for j=0,5 do
             local q=nav_point(center,a+(j-2.5)*0.12,radius*0.48,7)
-            if q and distance(q,center)<radius-5 then
+            if q and distance(q,center)<radius-5 and Location.at(q)==0 then
                 local clear=true
                 for _,p in ipairs(posts) do
                     if distance(q,p)<8 then clear=false; break end
@@ -119,6 +120,7 @@ function Backup.begin(ctx,config)
     ctx.cast=NPC.Director.new({default_cleanup_mode="release",auto_cleanup_on_unload=false,
         prune_dead_on_tick=false})
     if not ctx.center then ctx.failure="Zone location unavailable"; return end
+    if Location.of(ctx.owner)~=0 then ctx.failure="Backup needs an outdoor zone"; return end
     ctx.posts=make_posts(ctx.center,ctx.radius,ctx.team_size)
     if not ctx.posts then ctx.failure="No suitable patrol positions"; return end
     ctx.models=select_models()
@@ -182,7 +184,7 @@ function Backup.dispatch(ctx,dt)
     if #ctx.members==ctx.team_size then
         local ready=0
         for _,m in ipairs(ctx.members) do
-            if not alive(m.ped) or not inside(ctx,pos(m.ped),0) then
+            if not alive(m.ped) or Location.of(m.ped)~=0 or not inside(ctx,pos(m.ped),0) then
                 return false,"Team not ready in zone"
             end
             local key=ctx.armed and read("WEAPON::GET_BEST_PED_WEAPON","h,b,b->u32",m.ped,false,false) or nil
@@ -349,6 +351,7 @@ function Backup.tick(ctx,dt)
     else ctx.ai_status="Patrolling zone" end
 end
 function Backup.relocate(ctx)
+    if Location.of(ctx.owner)~=0 then return false,"Move outdoors first" end
     local center=pos(ctx.owner)
     if not center or distance(center,ctx.center)>ctx.radius*2 then
         return false,"Move closer to the current zone"

@@ -1,7 +1,7 @@
--- Vice Services v0.4 | VISE Luau
+-- Vice Services v0.6 | VISE Luau
 -- Install: copy the repository scripts/ tree into <runner>/scripts/.
 -- Requires the upstream phone_app, npc_director and world_nav modules.
--- Set enable_overlay = true in vise.ini. Native gameplay is not needed to load.
+local Display = require("vcser_display")
 -- All native calls are made from the script tick (or cleanup during unload).
 local PhoneApp = require("phone_app")
 local BodyguardAI = require("vcser_bodyguard_ai")
@@ -9,6 +9,8 @@ local BackupAI = require("vcser_backup_ai")
 local Payments = require("vcser_payments")
 local PhoneInput = require("vcser_phone_input")
 local WorldNav = require("world_nav")
+local Markers = require("vcser_markers")
+local Location = require("vcser_location")
 
 local CONFIG = {
     -- Nil chooses a random validated private-security model. A model name or
@@ -21,6 +23,7 @@ local CONFIG = {
     bodyguard_vehicle_arrival = true, -- false: pedestrian arrival only
     bodyguard_trace = true, -- temporary dispatch diagnostics in vise.log
     bodyguard_diagnostic = false, -- true: free on-foot spawn/follow test only
+    show_guard_blips = true,
     backup_price = 2500,
     backup_duration = 600,
     phone_input = "standard", -- standard (arrows / pad) or numpad (separate keys)
@@ -97,6 +100,8 @@ local pending_action = nil
 local tile_id = nil
 local tile_retry = 0
 local input_delay = 0
+local opening_time = 0
+local last_page
 local input_armed = false
 local refresh = 0
 local phone_was_open = false
@@ -111,6 +116,7 @@ end
 local function finish(ctx, message)
     if not ctx or orders[ctx.service.id] ~= ctx then return end
     orders[ctx.service.id] = nil
+    Markers.clear(ctx)
     local ok, err = pcall(ctx.service.stop, ctx)
     if not ok then vise.log("Vice Services cleanup: " .. tostring(err)) end
     if focus_id == ctx.service.id then page = "home"; focus_id = nil end
@@ -188,16 +194,26 @@ local function rebuild()
         local service = selected_service
         table.insert(rows, { kind = "header", label = "Confirm order" })
         table.insert(rows, { kind = "info", label = service.label .. " / " .. tostring(math.floor(service.duration / 60)) .. " min" })
-        if service.transports then
+        local owner = player()
+        local interior = owner and Location.of(owner)
+        local outside = interior == 0
+        local available = interior ~= nil and (outside or service.id=="bodyguard")
+        if not available then
+            table.insert(rows, {kind="info", label=interior and "Backup needs an outdoor zone" or "Location unavailable"})
+        elseif not outside then
+            table.insert(rows, {kind="info", label="Indoors: on foot only"})
+        elseif service.transports then
             table.insert(rows, {kind = "choice", label = service.options_label or "Arrival", choices = service.transports,
                 value = transport_index, on_change = function(v) transport_index = v end})
         end
-        local diagnostic = service.id=="bodyguard" and CONFIG.bodyguard_diagnostic
-        table.insert(rows, action(diagnostic and "Run diagnostic" or "Pay by bank", diagnostic and "No charge" or "$" .. service.price, function()
-            pending_action = { kind = "hire", service = service,
-                transport = service.transports and service.transports[transport_index] or nil }
-            page = "home"; selected_service = nil; dirty = true
-        end))
+        if available then
+            local diagnostic = service.id=="bodyguard" and CONFIG.bodyguard_diagnostic
+            table.insert(rows, action(diagnostic and "Run diagnostic" or "Pay by bank", diagnostic and "No charge" or "$" .. service.price, function()
+                pending_action = { kind = "hire", service = service,
+                    transport = outside and service.transports[transport_index] or "On foot" }
+                page = "home"; selected_service = nil; dirty = true
+            end))
+        end
         table.insert(rows, action("Back", nil, function() page = "home"; selected_service = nil; dirty = true end))
     elseif page == "detail" and order then
         local id = order.service.id
@@ -264,6 +280,7 @@ local function rebuild()
         end
     end
     table.insert(rows, action("Close app", nil, function() app.visible = false end))
+    if page ~= last_page then app.selected = 0; last_page = page end
     app:set_rows(rows)
     dirty = false
 end
@@ -275,13 +292,13 @@ end
 
 app = PhoneApp.create_app({
     id = APP_ID, title = "Vice Services", subtitle = "Help on demand",
-    theme = { header_bg = {0.06,0.22,0.24,1}, accent = {0.21,0.85,0.69,1} },
+
     on_back = app_back,
 })
 
 local function phone_available()
     return type(vise.gameui) == "table" and vise.gameui.available()
-        and type(vise.gameui.phone) == "table"
+        and type(vise.gameui.phone) == "table" and type(vise.gameui.phone.app_poll) == "function"
 end
 
 local function register_tile()
@@ -291,15 +308,16 @@ local function register_tile()
     if type(id) == "number" then tile_id = id end
 end
 
-if not vise.ui.available() then
-    vise.log("Vice Services: enable_overlay = true is required in vise.ini")
+local function close_display()
+    local ok, err = pcall(Display.close)
+    if not ok then vise.log("Vice Services: " .. tostring(err)) end
 end
 
 vise.on_tick(function(dt)
     dt = math.clamp(dt or 0, 0, 0.5)
     local can_phone = phone_available()
     local phone_open = can_phone and vise.gameui.phone.is_open()
-    if can_phone and vise.ui.available() and not tile_id then
+    if can_phone and vise.native.available() and not tile_id then
         tile_retry = tile_retry - dt
         if tile_retry <= 0 then tile_retry = 5; register_tile() end
     end
@@ -310,8 +328,9 @@ vise.on_tick(function(dt)
     phone_was_open = phone_open
     if tile_id and can_phone then
         local opened, err = vise.gameui.phone.app_poll(tile_id)
-        if opened == tile_id and phone_open and not app.visible and not PhoneInput.is_capturing() then
+        if type(opened) == "number" and opened > 0 and phone_open and not app.visible and not PhoneInput.is_capturing() then
             app.visible = true; page = "home"; focus_id = nil; selected_service = nil
+            opening_time = 0; last_page = nil; refresh = 0
             dirty = true; input_delay = 0.25; input_armed = false
         elseif err == "not_found" then tile_id = nil end
     end
@@ -336,6 +355,8 @@ vise.on_tick(function(dt)
         end
         for _,service in ipairs(services) do
             advance(orders[service.id],dt)
+            local ctx = orders[service.id]
+            if ctx and CONFIG.show_guard_blips then Markers.sync(ctx,dt,alive) end
         end
         WorldNav.tick()
         refresh = refresh - dt
@@ -351,7 +372,12 @@ vise.on_tick(function(dt)
     input_delay = math.max(0, input_delay - dt)
     if app.visible then
         if dirty then rebuild() end
-        if input_delay == 0 then
+        local ok, ready = pcall(Display.frame, app, CONFIG.phone_input, player(), dt)
+        opening_time += dt
+        if not ok or (not ready and opening_time >= 2) then
+            vise.log("Vice Services: " .. (ok and "phone display unavailable" or tostring(ready)))
+            app.visible = false
+        elseif ready and input_delay == 0 then
             if input_armed then
                 PhoneInput.handle(app, CONFIG.phone_input, app_back)
             elseif PhoneInput.released(CONFIG.phone_input) then
@@ -359,16 +385,11 @@ vise.on_tick(function(dt)
             end
         end
     end
-end)
-
-vise.ui.on_hud(function()
-    if app.visible and app.installed then
-        app:draw()
-        PhoneInput.draw_footer(app, PhoneApp, CONFIG.phone_input)
-    end
+    if not app.visible then close_display() end
 end)
 
 vise.on_unload(function()
+    close_display()
     if vise.native.available() then
         for _,service in ipairs(services) do
             finish(orders[service.id],"Service unloaded")

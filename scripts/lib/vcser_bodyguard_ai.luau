@@ -3,6 +3,7 @@
 local NPC = require("npc_director")
 local VehicleSpawn = require("vcser_vehicle_spawn")
 
+local Location = require("vcser_location")
 local AI = {}
 AI.transports = {"Auto", "Car", "Motorcycle", "Scooter", "On foot"}
 -- Model keys from the VISE vehicle and ped catalogs. Scooter = mobility scooter.
@@ -260,7 +261,7 @@ local function choose_spawn(snapshot,model)
         local a=((start+i)%8)*math.pi/4
         local q=road({x=p.x+30*math.cos(a),y=p.y+30*math.sin(a),z=p.z})
         if q and distance(q,p)>=22 and distance(q,p)<=35 and math.abs(q.z-p.z)<6
-            and VehicleSpawn.clear_at(snapshot,q,model) then return q end
+            and Location.at(q)==0 and VehicleSpawn.clear_at(snapshot,q,model) then return q end
     end
 end
 local function on_foot(ctx,reason)
@@ -270,16 +271,28 @@ local function on_foot(ctx,reason)
     release_vehicle(ctx)
     local p=pos(ctx.owner)
     if not p then ctx.failure="Player position unavailable"; return end
+    local id=Location.of(ctx.owner)
+    if not id then ctx.failure="Location unavailable"; return end
+    local indoors=id~=0
     local q=nil
     local start=math.random(0,5)
-    for i=0,5 do
+    for i=0,(indoors and 11 or 5) do
         local a=((start+i)%6)*math.pi/3
-        local x,y=p.x+18*math.cos(a),p.y+18*math.sin(a)
+        local radius=indoors and (i<6 and 7 or 4) or 18
+        local x,y=p.x+radius*math.cos(a),p.y+radius*math.sin(a)
         local nx,ny,nz=read("PATH::_FIND_CLOSEST_NAVMESH_POINT","v3,f32,i32->v3",
-            x,y,p.z,8.0,0)
+            x,y,p.z,indoors and 2.0 or 8.0,0)
         if finite(nx) and finite(ny) and finite(nz) and (nx~=0 or ny~=0 or nz~=0) then
             local v={x=nx,y=ny,z=nz}
-            if distance(p,v)>=8 and distance(p,v)<30 and math.abs(nz-p.z)<5 then q=v; break end
+            local d=distance(p,v)
+            if d>=(indoors and 3 or 8) and d<(indoors and 10 or 30)
+                and math.abs(nz-p.z)<(indoors and 1.5 or 4) and Location.at(v)==id then
+                local out=buffer.create(16)
+                if read("PED::GET_CLOSEST_PED","v3,f32,b,b,buf,b,b,b,b->b",
+                    nx,ny,nz,2.0,true,true,out,false,false,false,false)==false then
+                    q=v; break
+                end
+            end
         end
     end
     if not q then ctx.failure="No safe pedestrian arrival point"; return end
@@ -288,12 +301,22 @@ local function on_foot(ctx,reason)
     state(ctx,"spawn_ped",reason or "Approaching on foot")
     trace("queueing NPC model "..tostring(ctx.model))
     ctx.cast:spawn_async({model=ctx.model,x=q.x,y=q.y,z=q.z,heading=0,
-        snap_ground=true,behavior="none",block_non_temp_events=false,
+        snap_ground=not indoors,behavior="none",block_non_temp_events=false,
         search_radius=3,timeout_ms=15000,tag="vice_guard"},function(ped,err)
         trace("NPC spawn callback: "..(ped and "handle received" or tostring(err)))
         ctx.spawn_result={ped=ped,error=err}
     end)
 end
+local function needs_walk(ctx,p)
+    local id=Location.of(ctx.owner)
+    if not id or not p then return "Location unavailable" end
+    if id~=0 then return "Indoors: walking" end
+    local node=road(p)
+    if not node or math.abs(node.z-p.z)>4 or distance(node,p)>22 or Location.at(node)~=0 then
+        return "No nearby road: walking"
+    end
+end
+
 local function spawn_driver(ctx)
     local p=pos(ctx.ride)
     if not p then on_foot(ctx,"New vehicle unavailable; walking"); return end
@@ -352,6 +375,9 @@ function AI.begin(ctx,config)
         on_foot(ctx,"Vehicle arrivals disabled; walking"); return
     end
     local transport=ctx.transport or "Auto"
+    if transport=="On foot" then on_foot(ctx); return end
+    local reason=needs_walk(ctx,pos(ctx.owner))
+    if reason then on_foot(ctx,reason); return end
     if transport=="Auto" then
         local r=math.random(1,100)
         -- Default weights: car 60%, motorcycle 30%, mobility scooter 10%.
@@ -409,6 +435,8 @@ function AI.dispatch(ctx,dt)
         elseif read("STREAMING::HAS_MODEL_LOADED","u64->b",ctx.loading)==true then
             if ctx.command_time<0.25 then return false end
             ctx.command_time=0
+            local walk=needs_walk(ctx,p)
+            if walk then on_foot(ctx,walk); return false end
             trace("taking vehicle snapshot before creation")
             local before,reason=VehicleSpawn.snapshot(ctx.owner)
             if not before then on_foot(ctx,(reason or "Snapshot failed").."; walking"); return false end
@@ -449,7 +477,8 @@ function AI.dispatch(ctx,dt)
             ctx.vehicle_candidate=nil
             release_model(ctx)
             if ctx.cancelled then return false,"Order cancelled" end
-            spawn_driver(ctx)
+            local walk=needs_walk(ctx,p)
+            if walk then on_foot(ctx,walk) else spawn_driver(ctx) end
         else
             ctx.vehicle_candidate=candidate
         end
@@ -468,7 +497,7 @@ function AI.dispatch(ctx,dt)
                 call("PED::SET_PED_RELATIONSHIP_GROUP_HASH","h,u32->",ctx.ped,relation%4294967296)
             end
             setup_equipment(ctx)
-            if exists(ctx.ride) and empty_driver(ctx.ride) and
+            if exists(ctx.ride) and Location.of(ctx.owner)==0 and empty_driver(ctx.ride) and
                 string.lower(tostring(read("ENTITY::GET_ENTITY_MODEL","h->u64",ctx.ride)))==string.lower(ctx.spec.model) and
                 distance(pos(ctx.ride),ctx.spawn)<10 then
                 -- Seat the newly spawned driver before the visible approach.
@@ -487,7 +516,7 @@ function AI.dispatch(ctx,dt)
         if not alive(ctx.ped) then return false,"Bodyguard lost before arrival" end
         if not is_driver(ctx.ped,ctx.ride) then release_vehicle(ctx); foot_arrival(ctx); return false end
         local d=distance(pos(ctx.ride),p)
-        if d<14 then stop_ride(ctx)
+        if d<14 or (ctx.command_time>=2 and Location.of(ctx.owner)~=0) then stop_ride(ctx)
         elseif ctx.command_time>=2 or not ctx.last_goal then
             local progressed=ctx.last_distance and ctx.last_distance-d>2
             ctx.stalled=progressed and 0 or ctx.stalled+ctx.command_time
@@ -522,7 +551,7 @@ function AI.dispatch(ctx,dt)
             if ctx.phase_time>50 then return false,"Diagnostic arrival timed out" end
             return false
         end
-        if d<=5 and not vehicle_of(ctx.ped) and not vehicle_of(ctx.owner) then
+        if d<=5 and Location.together(ctx.owner,ctx.ped,p,pos(ctx.ped)) and not vehicle_of(ctx.ped) and not vehicle_of(ctx.owner) then
             if not follow(ctx.ped,ctx.owner,false) then return false,"Follow task unavailable" end
             state(ctx,"follow","Protection active")
             trace("arrival ready; next step bank payment")

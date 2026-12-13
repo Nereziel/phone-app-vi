@@ -1,4 +1,4 @@
--- Vice Services phone overlay input ownership.
+-- Vice Services phone input ownership.
 -- Uses VISE's frame-local PAD suppression and raw keyboard/gamepad input.
 -- No VM memory patches or global input disable. The phone's own UI routing
 -- may bypass PAD actions on some runners; the numpad mode avoids shared keys.
@@ -12,7 +12,7 @@ local ACTIONS = {
     0x65F9EC5B, 0x82A9B758, 0xDEB34313, -- right
     0x43DBF61F, 0x37933367, 0xC7B5340A, -- accept
     0x308588E6, 0x22A3B800, 0x156F7119, -- back
-    0x4CF871D0, -- phone
+    0xD596CFB0, 0x771D6E13, 0x7C0162C0, 0x4CF871D0, -- phone
     vise.joaat("INPUT_CELLPHONE_CANCEL"),
 }
 local STANDARD_KEYS = {"UP","DOWN","LEFT","RIGHT","ENTER","BACKSPACE"}
@@ -43,7 +43,7 @@ function Input.is_capturing()
     return captured
 end
 
--- Call every script tick, before overlay commands. Keep suppression active
+-- Call every script tick, before commands. Keep suppression active
 -- on the closing tick and until the last navigation button is released.
 -- Do not call ENABLE_CONTROL_ACTION: that could override another mod/game.
 function Input.capture(visible, phone_open, mode)
@@ -92,15 +92,6 @@ function Input.handle(app, mode, on_back)
     elseif vise.input.just_pressed("NUMPAD0") then
         on_back()
     end
-end
-
-function Input.draw_footer(app, PhoneApp, mode)
-    if mode ~= "numpad" then return end
-    local rect = PhoneApp.screen_pixels()
-    local x,y,w = rect.x,rect.y+rect.h-24,rect.w
-    local muted = app.theme.muted
-    vise.ui.draw_rect(x,y,w,24,0.03,0.04,0.06,1,0)
-    vise.ui.draw_text(x+10,y+4,"NUM 5 Select   NUM 0 Back",muted[1],muted[2],muted[3],muted[4])
 end
 
 return Input
