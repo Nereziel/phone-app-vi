@@ -111,6 +111,7 @@ function Backup.begin(ctx,config)
     ctx.team_ready=0
     ctx.center=pos(ctx.owner)
     ctx.members={}
+    ctx.original_groups={}
     ctx.elapsed=0
     ctx.scan_timer=0
     ctx.next_member=1
@@ -129,6 +130,12 @@ end
 local function spawn_next(ctx)
     local index=ctx.next_member
     local post=ctx.posts[index]
+    local out=buffer.create(16)
+    local found=read("PED::GET_CLOSEST_PED","v3,f32,b,b,buf,b,b,b,b->b",
+        post.x,post.y,post.z,3.0,true,true,out,false,false,false,false)
+    if found==nil or (found==true and exists(buffer.readstring(out,0,16))) then
+        ctx.failure="Patrol spawn position occupied or unavailable"; return
+    end
     local model=ctx.models[(index-1)%#ctx.models+1]
     ctx.pending=true
     ctx.cast:spawn_async({model=model,x=post.x,y=post.y,z=post.z,heading=0,
@@ -145,15 +152,16 @@ local function setup_member(ctx,result)
         if member.ped==ped then return false end
     end
     local relation=read("PED::GET_PED_RELATIONSHIP_GROUP_HASH","h->i32",ctx.owner)
-    if type(relation)=="number" then
+    local original=read("PED::GET_PED_RELATIONSHIP_GROUP_HASH","h->i32",ped)
+    if type(original)=="number" then ctx.original_groups[ped]=original%4294967296 end
+    if type(relation)=="number" and type(original)=="number" then
         call("PED::SET_PED_RELATIONSHIP_GROUP_HASH","h,u32->",ped,relation%4294967296)
     end
     if ctx.armed and not NPC.give_loadout(ped,NPC.LOADOUTS.POLICE_OFFICER) then return false end
     local post=ctx.posts[result.index]
     table.insert(ctx.members,{ped=ped,post=post,index=result.index,command=99,
-        task=nil,target=nil,patrol_wait=0,goal=nil})
+        task=nil,target=nil,patrol_wait=0,goal=nil,goal_age=0})
     ctx.team_alive=#ctx.members
-    ctx.team_ready=#ctx.members
     return inside(ctx,pos(ped),0)
 end
 function Backup.dispatch(ctx,dt)
@@ -172,13 +180,24 @@ function Backup.dispatch(ctx,dt)
     end
     ctx.ai_status=string.format("Deploying team %d/%d",#ctx.members,ctx.team_size)
     if #ctx.members==ctx.team_size then
+        local ready=0
         for _,m in ipairs(ctx.members) do
             if not alive(m.ped) or not inside(ctx,pos(m.ped),0) then
                 return false,"Team not ready in zone"
             end
+            local key=ctx.armed and read("WEAPON::GET_BEST_PED_WEAPON","h,b,b->u32",m.ped,false,false) or nil
+            if not ctx.armed or (type(key)=="number" and key~=0 and key~=0x5595784F and
+                read("WEAPON::IS_WEAPON_VALID","u32->b",key)==true and
+                read("WEAPON::HAS_PED_GOT_WEAPON","h,u32,i32,b->b",m.ped,key,0,false)==true) then
+                ready=ready+1
+            end
         end
-        ctx.ai_status="Patrol active"
-        return true
+        ctx.team_ready=ready
+        if ready==ctx.team_size then ctx.ai_status="Patrol active"; return true end
+        ctx.gear_wait=(ctx.gear_wait or 0)+dt
+        ctx.ai_status="Confirming team equipment"
+        if ctx.gear_wait>6 then return false,"Team equipment unavailable" end
+        return false
     end
     if not ctx.pending then spawn_next(ctx) end
     return false
@@ -189,7 +208,8 @@ local function attacking(ped,victim)
         or read("PED::GET_MELEE_TARGET_FOR_PED","h->h",ped)==victim
 end
 local function hostile(ctx,ped)
-    if ped==ctx.owner or not alive(ped) or not inside(ctx,pos(ped),3) then return false end
+    if ped==ctx.owner or (ctx.is_friendly and ctx.is_friendly(ped)) or
+        not alive(ped) or not inside(ctx,pos(ped),3) then return false end
     for _,m in ipairs(ctx.members) do
         if ped==m.ped then return false end
     end
@@ -257,7 +277,8 @@ local function patrol(ctx,m,p,dt)
         set_task(m,"return",2,function() return walk(m.ped,m.post,2.5) end)
         return "return"
     end
-    if not m.goal or distance(m.goal,p)<3 or m.command>=12 then
+    m.goal_age=(m.goal_age or 0)+dt
+    if not m.goal or distance(m.goal,p)<3 or m.goal_age>=16 then
         if m.goal and distance(m.goal,p)<3 and m.patrol_wait<3 then
             m.patrol_wait=m.patrol_wait+dt
             set_task(m,"wait",5,function()
@@ -269,9 +290,10 @@ local function patrol(ctx,m,p,dt)
         local goal=nav_point(m.post,a,math.min(8,ctx.radius*0.15),5)
         m.goal=inside(ctx,goal,6) and goal or m.post
         m.patrol_wait=0
+        m.goal_age=0
         m.task=nil
     end
-    set_task(m,"patrol",5,function() return walk(m.ped,m.goal,1.4) end)
+    set_task(m,"patrol",12,function() return walk(m.ped,m.goal,1.4) end)
     return "patrol"
 end
 function Backup.tick(ctx,dt)
@@ -349,12 +371,16 @@ function Backup.cancel(ctx)
 end
 function Backup.stop(ctx)
     if ctx.blip then Nav.remove_blip(ctx.blip); ctx.blip=nil end
-    for _,m in ipairs(ctx.members or {}) do
-        if alive(m.ped) then
-            NPC.clear_tasks(m.ped,true)
-            call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS","h,b->",m.ped,false)
+    if ctx.cast then
+        for _,ped in ipairs(ctx.cast:peds()) do
+            if alive(ped) then
+                NPC.clear_tasks(ped,true)
+                call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS","h,b->",ped,false)
+                local group=ctx.original_groups and ctx.original_groups[ped]
+                if group then call("PED::SET_PED_RELATIONSHIP_GROUP_HASH","h,u32->",ped,group) end
+            end
         end
+        ctx.cast:cleanup("release")
     end
-    if ctx.cast then ctx.cast:cleanup("release") end
 end
 return Backup
