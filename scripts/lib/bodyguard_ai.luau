@@ -1,0 +1,477 @@
+-- Vice Services: bodyguard dispatch and companion state machine.
+-- VISE 1.0.2.1, script-tick thread only. No raw memory or game-global changes.
+local NPC = require("npc_director")
+
+local AI = {}
+AI.transports = {"Auto", "Car", "Motorcycle", "Scooter", "On foot"}
+-- Model keys from the VISE vehicle and ped catalogs. Scooter = mobility scooter.
+local vehicles = {
+    Car = {model = "0xD955DFF62D34D472", speed = 11, label = "car"},
+    Motorcycle = {model = "0x10D323D555AC74DB", speed = 10, label = "motorcycle"},
+    Scooter = {model = "0x3CBD42C50F146E14", speed = 5, label = "mobility scooter"},
+}
+local DEFAULT_MODEL = "0x4C526F3BBA2D8444"
+local ZERO = "0x0000000000000000"
+local function call(name, sig, ...)
+    return pcall(vise.native.call, name, sig, ...)
+end
+local function read(name, sig, ...)
+    local ok, a, b, c = call(name, sig, ...)
+    if ok then return a, b, c end
+    return nil
+end
+local function valid(h)
+    return type(h) == "string" and vise.native.handle_valid(h)
+end
+local function exists(h)
+    return valid(h) and read("ENTITY::DOES_ENTITY_EXIST", "h->b", h) == true
+end
+local function alive(h)
+    return exists(h) and read("PED::IS_PED_DEAD_OR_DYING", "h,b->b", h, true) == false
+end
+local function finite(n)
+    return type(n) == "number" and n == n and math.abs(n) < 1000000
+end
+local function pos(h)
+    if not exists(h) then return nil end
+    local x,y,z = read("ENTITY::GET_ENTITY_COORDS", "h,b->v3", h, true)
+    if finite(x) and finite(y) and finite(z) then return {x=x,y=y,z=z} end
+end
+local function distance(a,b)
+    if not a or not b then return math.huge end
+    return math.sqrt((a.x-b.x)^2 + (a.y-b.y)^2 + (a.z-b.z)^2)
+end
+local function speed(h)
+    return read("ENTITY::GET_ENTITY_SPEED", "h->f32", h)
+end
+local function vehicle_of(ped)
+    local inside = read("PED::IS_PED_IN_ANY_VEHICLE", "h,b,b,b->b", ped,false,false,false)
+    if inside ~= true then return nil end
+    local v = read("PED::GET_VEHICLE_PED_IS_USING","h,b->h",ped,false)
+    return exists(v) and v or nil
+end
+local function driver(v)
+    return read("VEHICLE::GET_PED_IN_VEHICLE_SEAT","h,i32->h",v,-1)
+end
+local function is_driver(ped,v)
+    return exists(v) and driver(v) == ped
+end
+local function empty_driver(v)
+    return exists(v) and read("VEHICLE::IS_VEHICLE_SEAT_FREE","h,i32->b",v,-1) == true
+end
+local function follow(ped,owner,fast)
+    return call("TASK::TASK_FOLLOW_TO_OFFSET_OF_ENTITY",
+        "h,h,v3,f32,i32,f32,b,b,b,b,b->",
+        ped,owner,0,-2.5,0,fast and 3.0 or 1.5,-1,2.0,false,false,true,false,true)
+end
+local function release_model(ctx)
+    if ctx.loading then
+        call("STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED","u64->",ctx.loading)
+        ctx.loading = nil
+    end
+end
+local function release_vehicle(ctx)
+    if exists(ctx.ride) then
+        -- Release instead of deleting a vehicle that may have gained an occupant.
+        local b = buffer.create(16)
+        buffer.writestring(b,0,ctx.ride)
+        call("ENTITY::SET_VEHICLE_AS_NO_LONGER_NEEDED","buf->",b)
+    end
+    ctx.ride = nil
+end
+local function state(ctx,name,status)
+    ctx.ai = name
+    ctx.phase_time = 0
+    ctx.command_time = 0
+    ctx.ai_status = status
+end
+local function road(p)
+    -- Output buffers are aligned by the VISE bridge, not raw pointers.
+    local v, h = buffer.create(16), buffer.create(4)
+    local yes = read("PATH::GET_CLOSEST_VEHICLE_NODE_WITH_HEADING","v3,buf,buf,i32->b",
+        p.x,p.y,p.z,v,h,1)
+    if yes ~= true then return nil end
+    local r = {x=buffer.readf32(v,0),y=buffer.readf32(v,4),z=buffer.readf32(v,8),
+        heading=buffer.readf32(h,0)}
+    if not (finite(r.x) and finite(r.y) and finite(r.z) and finite(r.heading)) then return nil end
+    if distance(r,p)>30 then return nil end
+    return r
+end
+local function nearest_vehicle(p,model,radius)
+    local ok,h = call("VEHICLE::GET_CLOSEST_VEHICLE","v3,f32,u64,i32->h",
+        p.x,p.y,p.z,radius,model,0)
+    if not ok or not valid(h) and type(h) ~= "string" then return nil,false end
+    if not valid(h) then return nil,true end
+    if exists(h) then return h,true end
+    return nil,false
+end
+local function choose_spawn(owner,model)
+    local p=pos(owner)
+    if not p then return nil end
+    -- Choose a road node away from the customer; avoid occupied spawn points.
+    for i=0,7 do
+        local a=i*math.pi/4
+        local q=road({x=p.x+45*math.cos(a),y=p.y+45*math.sin(a),z=p.z})
+        if q and distance(q,p)>=25 and distance(q,p)<=75 and math.abs(q.z-p.z)<8 then
+            local near,ok=nearest_vehicle(q,model,12)
+            if ok and not near then
+                local occupied,checked=nearest_vehicle(q,ZERO,7)
+                if checked and not occupied then return q end
+            end
+        end
+    end
+end
+local function on_foot(ctx,reason)
+    release_model(ctx)
+    release_vehicle(ctx)
+    local p=pos(ctx.owner)
+    if not p then ctx.failure="Player position unavailable"; return end
+    local q=nil
+    for i=0,5 do
+        local a=i*math.pi/3
+        local x,y=p.x+18*math.cos(a),p.y+18*math.sin(a)
+        local nx,ny,nz=read("PATH::_FIND_CLOSEST_NAVMESH_POINT","v3,f32,i32->v3",
+            x,y,p.z,8.0,0)
+        if finite(nx) and finite(ny) and finite(nz) and (nx~=0 or ny~=0 or nz~=0) then
+            local v={x=nx,y=ny,z=nz}
+            if distance(p,v)>=8 and distance(p,v)<30 and math.abs(nz-p.z)<5 then q=v; break end
+        end
+    end
+    if not q then ctx.failure="No safe pedestrian arrival point"; return end
+    ctx.actual_transport="On foot"
+    state(ctx,"spawn_ped",reason or "Approaching on foot")
+    ctx.cast:spawn_async({model=ctx.model,x=q.x,y=q.y,z=q.z,heading=0,
+        snap_ground=true,behavior="none",block_non_temp_events=false,
+        search_radius=3,timeout_ms=15000,tag="vice_guard"},function(ped,err)
+        ctx.spawn_result={ped=ped,error=err}
+    end)
+end
+local function spawn_driver(ctx)
+    local p=ctx.spawn
+    state(ctx,"spawn_ped","Preparing driver")
+    ctx.cast:spawn_async({model=ctx.model,x=p.x+2,y=p.y+2,z=p.z,
+        heading=p.heading,snap_ground=true,behavior="none",block_non_temp_events=false,
+        search_radius=3,timeout_ms=15000,tag="vice_guard"},function(ped,err)
+        ctx.spawn_result={ped=ped,error=err}
+    end)
+end
+local function start_ride(ctx,transport)
+    local spec=vehicles[transport]
+    if not spec then on_foot(ctx); return end
+    if read("STREAMING::IS_MODEL_A_VEHICLE","u64->b",spec.model)~=true then
+        on_foot(ctx,"Vehicle unavailable; walking"); return
+    end
+    ctx.spawn=choose_spawn(ctx.owner,spec.model)
+    if not ctx.spawn then on_foot(ctx,"No suitable road; walking"); return end
+    ctx.spec=spec
+    ctx.actual_transport=transport
+    ctx.loading=spec.model
+    if not call("STREAMING::REQUEST_MODEL","u64->",spec.model) then
+        on_foot(ctx,"Vehicle unavailable; walking"); return
+    end
+    state(ctx,"stream_vehicle","Preparing "..spec.label)
+end
+
+function AI.begin(ctx,config)
+    ctx.model=config.model or DEFAULT_MODEL
+    ctx.armed=config.armed~=false
+    ctx.mode="follow"
+    ctx.cast=NPC.Director.new({default_cleanup_mode="release",auto_cleanup_on_unload=false,
+        prune_dead_on_tick=false})
+    ctx.elapsed=0
+    ctx.scan_timer=0
+    ctx.last_target=nil
+    local transport=ctx.transport or "Auto"
+    if transport=="Auto" then
+        local r=math.random(1,100)
+        transport=r<=65 and "Car" or (r<=95 and "Motorcycle" or "Scooter")
+    end
+    start_ride(ctx,transport)
+end
+
+local function drive_to(ctx,p)
+    if not is_driver(ctx.ped,ctx.ride) then return false end
+    local goal=road(p)
+    if not goal then return false end
+    -- Route task, ABI verified statically. Style flags are configurable by code.
+    -- The straight-line driving native is deliberately not used across terrain.
+    return call("TASK::TASK_VEHICLE_DRIVE_TO_COORD","h,h,v3,f32,i32,u64,i32,f32,f32->",
+        ctx.ped,ctx.ride,goal.x,goal.y,goal.z,ctx.spec.speed,0,ZERO,786603,6.0,2.0)
+end
+local function brake(ctx)
+    if is_driver(ctx.ped,ctx.ride) then
+        call("TASK::TASK_VEHICLE_TEMP_ACTION","h,h,i32,i32->",ctx.ped,ctx.ride,27,1500)
+    end
+end
+local function foot_arrival(ctx)
+    state(ctx,"walk","Walking to you")
+    ctx.last_goal=nil
+end
+local function stop_ride(ctx)
+    state(ctx,"park","Parking and getting out")
+    brake(ctx)
+end
+
+-- Returns ready, fatal error. Payment happens in the caller only on ready.
+function AI.dispatch(ctx,dt)
+    ctx.elapsed=ctx.elapsed+dt
+    ctx.phase_time=ctx.phase_time+dt
+    ctx.command_time=ctx.command_time+dt
+    ctx.cast:tick(dt)
+    if ctx.failure then return false,ctx.failure end
+    if not alive(ctx.owner) then return false,"Customer unavailable" end
+    if ctx.cancelled then
+        -- Let accepted asynchronous requests settle before releasing resources.
+        if ctx.ai=="wait_vehicle" or ctx.ai=="spawn_ped" then
+            -- Continue polling below, but never start a fresh service.
+        else return false,"Order cancelled" end
+    end
+    if ctx.elapsed>120 then return false,"Arrival timed out" end
+    local p=pos(ctx.owner)
+    if not p then return false,"Player position unavailable" end
+
+    if ctx.ai=="stream_vehicle" then
+        if ctx.phase_time>12 then on_foot(ctx,"Vehicle load failed; walking")
+        elseif read("STREAMING::HAS_MODEL_LOADED","u64->b",ctx.loading)==true then
+            local s=ctx.spawn
+            local near,ok=nearest_vehicle(s,ctx.loading,12)
+            if not ok or near then on_foot(ctx,"Road occupied; walking"); return false end
+            local result=read("VISE::_CREATE_VEHICLE","u64,v3,f32->i32",
+                ctx.loading,s.x,s.y,s.z,s.heading)
+            if result==1 then state(ctx,"wait_vehicle","Waiting for vehicle")
+            elseif result~=0 then on_foot(ctx,"Vehicle creation failed; walking") end
+        end
+    elseif ctx.ai=="wait_vehicle" then
+        local candidate,ok=nearest_vehicle(ctx.spawn,ctx.spec.model,8)
+        if ok and candidate and distance(pos(candidate),ctx.spawn)<8 and
+            read("ENTITY::GET_ENTITY_MODEL","h->u64",candidate)==ctx.spec.model and empty_driver(candidate) then
+            -- Creation returns no handle. Match model and position only after a clear precheck.
+            ctx.ride=candidate
+            release_model(ctx)
+            if ctx.cancelled then return false,"Order cancelled" end
+            spawn_driver(ctx)
+        elseif ctx.phase_time>12 then
+            if ctx.cancelled then return false,"Order cancelled" end
+            on_foot(ctx,"Vehicle not found; walking")
+        end
+    elseif ctx.ai=="spawn_ped" then
+        if ctx.spawn_result then
+            ctx.ped=ctx.spawn_result.ped
+            if ctx.cancelled then return false,"Order cancelled" end
+            if not alive(ctx.ped) then return false,"Bodyguard spawn failed" end
+            local relation=read("PED::GET_PED_RELATIONSHIP_GROUP_HASH","h->i32",ctx.owner)
+            if type(relation)=="number" then
+                call("PED::SET_PED_RELATIONSHIP_GROUP_HASH","h,u32->",ctx.ped,relation%4294967296)
+            end
+            if ctx.armed then NPC.give_loadout(ctx.ped,NPC.LOADOUTS.POLICE_OFFICER) end
+            if exists(ctx.ride) and empty_driver(ctx.ride) then
+                -- Seat the newly spawned driver before the visible approach.
+                if call("PED::SET_PED_INTO_VEHICLE","h,h,i32->",ctx.ped,ctx.ride,-1) then
+                    state(ctx,"seat","Starting vehicle")
+                else release_vehicle(ctx); foot_arrival(ctx) end
+            else release_vehicle(ctx); foot_arrival(ctx) end
+        elseif ctx.phase_time>32 then return false,"Bodyguard spawn timed out" end
+    elseif ctx.ai=="seat" then
+        if is_driver(ctx.ped,ctx.ride) then
+            call("VEHICLE::SET_VEHICLE_ENGINE_ON","h,b,b,b->",ctx.ride,true,true,false)
+            state(ctx,"drive","En route by "..ctx.spec.label)
+            ctx.last_goal=nil; ctx.stalled=0; ctx.last_distance=nil
+        elseif ctx.phase_time>5 then release_vehicle(ctx); foot_arrival(ctx) end
+    elseif ctx.ai=="drive" then
+        if not alive(ctx.ped) then return false,"Bodyguard lost before arrival" end
+        if not is_driver(ctx.ped,ctx.ride) then release_vehicle(ctx); foot_arrival(ctx); return false end
+        local d=distance(pos(ctx.ride),p)
+        if d<14 then stop_ride(ctx)
+        elseif ctx.command_time>=2 or not ctx.last_goal then
+            local progressed=ctx.last_distance and ctx.last_distance-d>2
+            ctx.stalled=progressed and 0 or ctx.stalled+ctx.command_time
+            ctx.last_distance=d; ctx.command_time=0
+            if ctx.stalled>14 or ctx.phase_time>75 then
+                stop_ride(ctx)
+            elseif not ctx.last_goal or distance(ctx.last_goal,p)>8 or ctx.stalled>4 then
+                if drive_to(ctx,p) then ctx.last_goal=p else stop_ride(ctx) end
+            end
+        end
+    elseif ctx.ai=="park" then
+        if not alive(ctx.ped) then return false,"Bodyguard lost before arrival" end
+        if not vehicle_of(ctx.ped) then release_vehicle(ctx); foot_arrival(ctx)
+        elseif (speed(ctx.ride) or math.huge)<0.8 then
+            if ctx.command_time>=1 then
+                ctx.command_time=0
+                call("TASK::TASK_LEAVE_ANY_VEHICLE","h,i32,i32->",ctx.ped,0,0)
+            end
+        elseif ctx.command_time>=1 then ctx.command_time=0; brake(ctx) end
+        if ctx.phase_time>12 then return false,"Could not park safely" end
+    elseif ctx.ai=="walk" then
+        if not alive(ctx.ped) then return false,"Bodyguard lost before arrival" end
+        local d=distance(pos(ctx.ped),p)
+        if d<=5 and not vehicle_of(ctx.ped) and not vehicle_of(ctx.owner) then
+            state(ctx,"follow","Protection active")
+            follow(ctx.ped,ctx.owner,false)
+            return true
+        end
+        -- If the customer is in a stationary vehicle, try boarding a free seat.
+        local v=vehicle_of(ctx.owner)
+        if v and d<=10 and (speed(v) or math.huge)<1 then
+            if ctx.command_time>=2 then
+                ctx.command_time=0
+                for seat=0,5 do
+                    if read("VEHICLE::IS_VEHICLE_SEAT_FREE","h,i32->b",v,seat)==true then
+                        call("TASK::TASK_ENTER_VEHICLE","h,h,i32,i32,f32,i32->",
+                            ctx.ped,v,5000,seat,1.0,0)
+                        break
+                    end
+                end
+            end
+            if vehicle_of(ctx.ped)==v then state(ctx,"passenger","Riding with you"); return true end
+        elseif ctx.command_time>=3 or not ctx.last_goal then
+            ctx.command_time=0; ctx.last_goal=p; follow(ctx.ped,ctx.owner,true)
+        end
+        if ctx.phase_time>50 then return false,"Could not reach you" end
+    end
+    return false
+end
+
+local function hostile(ped,owner,guard)
+    if ped==guard or ped==owner or not alive(ped) then return false end
+    return read("PED::IS_PED_IN_COMBAT","h,h->b",ped,owner)==true
+        or read("PED::GET_MELEE_TARGET_FOR_PED","h->h",ped)==owner
+        or read("PED::IS_PED_IN_COMBAT","h,h->b",ped,guard)==true
+        or read("PED::GET_MELEE_TARGET_FOR_PED","h->h",ped)==guard
+end
+local offsets={{0,0},{6,0},{-6,0},{0,6},{0,-6},{10,10},{10,-10},{-10,10},{-10,-10}}
+local function threat(ctx,p)
+    local best,best_d=nil,math.huge
+    local out=buffer.create(16)
+    -- Bounded scan: nearby-ped list returns an unsafe script heap pointer.
+    for _,o in ipairs(offsets) do
+        local found=read("PED::GET_CLOSEST_PED","v3,f32,b,b,buf,b,b,b,b->b",
+            p.x+o[1],p.y+o[2],p.z,9,true,true,out,false,false,false,false)
+        if found==true then
+            local h=buffer.readstring(out,0,16)
+            if hostile(h,ctx.owner,ctx.ped) then
+                local d=distance(pos(h),p)
+                if d<best_d then best=h; best_d=d end
+            end
+        end
+    end
+    return best
+end
+local function health_ratio(ped)
+    local hp=read("ENTITY::GET_ENTITY_HEALTH","h->i32",ped)
+    local max=read("ENTITY::GET_ENTITY_MAX_HEALTH","h,b->i32",ped,false)
+    if type(hp)=="number" and type(max)=="number" and max>0 then return hp/max end
+    return 1
+end
+local function next_task(ctx,name,status,fn,interval)
+    if ctx.ai~=name or ctx.command_time>=(interval or 3) then
+        local ok=fn()
+        if ok==false then return false end
+        state(ctx,name,status)
+    end
+    return true
+end
+function AI.set_mode(ctx,mode)
+    if mode~="follow" and mode~="hold" then return end
+    ctx.mode=mode
+    ctx.command_time=999
+end
+
+function AI.tick(ctx,dt)
+    ctx.cast:tick(dt)
+    if not alive(ctx.ped) then return "Bodyguard lost" end
+    if not alive(ctx.owner) then return "Customer unavailable" end
+    ctx.command_time=ctx.command_time+dt
+    ctx.scan_timer=ctx.scan_timer+dt
+    if ctx.scan_timer<0.6 then return end
+    ctx.scan_timer=0
+    local p,g=pos(ctx.owner),pos(ctx.ped)
+    if not p or not g then return "Bodyguard unavailable" end
+    local d=distance(p,g)
+    if d>180 then
+        ctx.lost_time=(ctx.lost_time or 0)+0.6
+        if ctx.lost_time>15 then return "Bodyguard could not keep up" end
+    else ctx.lost_time=0 end
+
+    local v=vehicle_of(ctx.owner)
+    local gv=vehicle_of(ctx.ped)
+    -- Never eject an NPC from a moving vehicle or take an occupied driver seat.
+    if gv then
+        if gv==v then
+            ctx.ai="passenger"; ctx.ai_status="Riding with you"
+            return
+        end
+        if (speed(gv) or math.huge)<0.8 then
+            next_task(ctx,"exit","Getting out",function()
+                return call("TASK::TASK_LEAVE_ANY_VEHICLE","h,i32,i32->",ctx.ped,0,0)
+            end,3)
+        else ctx.ai_status="Waiting for vehicle to stop" end
+        return
+    end
+
+    -- Injured guards retreat from confirmed threats and do not become invincible.
+    local h=health_ratio(ctx.ped)
+    if ctx.last_target and (not hostile(ctx.last_target,ctx.owner,ctx.ped)
+        or distance(pos(ctx.last_target),p)>30) then ctx.last_target=nil end
+    local t=ctx.last_target or threat(ctx,p)
+    if t and h<0.25 then
+        ctx.last_target=t
+        next_task(ctx,"retreat","Injured; retreating",function()
+            return NPC.set_flee_from_player(ctx.ped,t)
+        end,4)
+        return
+    end
+    if t then
+        local changed=t~=ctx.last_target
+        ctx.last_target=t
+        if changed then ctx.command_time=999 end
+        next_task(ctx,"protect","Defending you",function()
+            return NPC.set_combat_target(ctx.ped,t)
+        end,5)
+        return
+    end
+    ctx.last_target=nil
+    if ctx.mode=="hold" then
+        next_task(ctx,"hold","Holding position",function()
+            return call("TASK::TASK_STAND_STILL","h,i32->",ctx.ped,5000)
+        end,4)
+    elseif v and d<15 and (speed(v) or math.huge)<1 then
+        local seat=nil
+        for i=0,5 do
+            if read("VEHICLE::IS_VEHICLE_SEAT_FREE","h,i32->b",v,i)==true then seat=i; break end
+        end
+        if seat~=nil then
+            if ctx.board_vehicle~=v then ctx.command_time=999 end
+            ctx.board_vehicle=v
+            next_task(ctx,"board","Boarding your vehicle",function()
+                return call("TASK::TASK_ENTER_VEHICLE","h,h,i32,i32,f32,i32->",
+                    ctx.ped,v,5000,seat,1.0,0)
+            end,6)
+        else
+            next_task(ctx,"hold","No free seat; waiting",function()
+                return call("TASK::TASK_STAND_STILL","h,i32->",ctx.ped,3000)
+            end,2)
+        end
+    else
+        local name=d>8 and "catch_up" or "follow"
+        next_task(ctx,name,d>8 and "Catching up" or "Following you",function()
+            return follow(ctx.ped,ctx.owner,d>8)
+        end,d>8 and 3 or 8)
+    end
+end
+
+function AI.cancel(ctx)
+    ctx.cancelled=true
+    ctx.ai_status="Cancelling order"
+end
+function AI.stop(ctx)
+    release_model(ctx)
+    if ctx.ped and exists(ctx.ped) then
+        if is_driver(ctx.ped,ctx.ride) then brake(ctx) end
+        -- Clear our own tasks; hand NPC and vehicle back to the world.
+        NPC.clear_tasks(ctx.ped,false)
+    end
+    if ctx.cast then ctx.cast:cleanup("release") end
+    release_vehicle(ctx)
+end
+return AI
