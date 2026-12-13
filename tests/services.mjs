@@ -34,7 +34,7 @@ local mods={
     world_nav={add_entity_blip=function(p,opts)added+=1;return added end,remove_blip=function(id)removed+=1 end},
 }
 local function require(k)return assert(mods[k],k)end
-${["location","markers","road","nearby","protection","equipment","order","actor","ai_policy"].map(n=>fs.existsSync("scripts/lib/vcser_"+n+".luau")?"mods.vcser_"+n+"=(function()\n"+mod(n)+"\nend)()":"").join("\n")}
+${["location","markers","road","nearby","protection","equipment","order","actor","ai_policy","ai_runtime"].map(n=>fs.existsSync("scripts/lib/vcser_"+n+".luau")?"mods.vcser_"+n+"=(function()\n"+mod(n)+"\nend)()":"").join("\n")}
 local ai=(function() ${mod("bodyguard_ai")} end)()
 local backup=(function() ${mod("backup_ai")} end)()
 local function order()
@@ -576,6 +576,12 @@ ${mod("order")}
 end)()
 modules.vcser_native_bridge=(function()
 ${mod("native_bridge")}
+end)()
+modules.vcser_contract=(function()
+${mod("contract")}
+end)()
+modules.vcser_service_manager=(function()
+${mod("service_manager")}
 end)()
 local eventHandlers={}
 vise.events={on=function(n,fn)eventHandlers[n]=fn;return n end,off=function(n)eventHandlers[n]=nil end,

@@ -10,6 +10,7 @@ local Driver = require("vcser_chauffeur")
 local BackupAI = require("vcser_backup_ai")
 local Payments = require("vcser_payments")
 local Order = require("vcser_order")
+local Manager = require("vcser_service_manager")
 local Bridge = require("vcser_native_bridge")
 local nativeBridge=Bridge.new(vise.events)
 local PhoneInput = require("vcser_phone_input")
@@ -101,6 +102,7 @@ local backup = {
     stop = BackupAI.stop,
     cancel = BackupAI.cancel,
     relocate = BackupAI.relocate,
+    replace_begin=BackupAI.replace_begin, replace_step=BackupAI.replace_step, replace_abort=BackupAI.replace_abort,
 }
 table.insert(services, bodyguard)
 table.insert(services, backup)
@@ -120,7 +122,7 @@ table.insert(services, {
 })
 
 -- One live order per service.
-local orders = {}
+local orders
 local focus_id = nil
 local balance = nil
 local status = "Ready"
@@ -147,95 +149,20 @@ local function notice(message)
     vise.log("Vice Services: " .. message)
 end
 
-local function finish(ctx, message)
-    if not ctx or orders[ctx.service.id] ~= ctx then return end
-    orders[ctx.service.id] = nil
-    local clean, markerErr=pcall(Markers.clear,ctx)
-    if not clean then vise.log("Vice Services marker cleanup: "..tostring(markerErr)) end
-    local ok, err = pcall(ctx.service.stop, ctx)
-    if not ok then vise.log("Vice Services cleanup: " .. tostring(err)) end
-    if focus_id == ctx.service.id then page = "home"; focus_id = nil end
-    notice(message)
+local manager=Manager.new({
+    player=player,bridge=nativeBridge,payments=Payments,markers=Markers,notice=notice,log=vise.log,
+    on_balance=function(value)balance=value end,
+    on_open=function(ctx)focus_id=ctx.service.id;page="detail" end,
+    on_finish=function(ctx)if focus_id==ctx.service.id then page="home";focus_id=nil end end,
+})
+orders=manager.orders
+local function finish(ctx,message) manager:finish(ctx,message) end
+local function request(service,term,gear,option)
+    local quote,why=Order.quote(service,term,gear,option)
+    if not quote then notice(why);return end
+    manager:request(service,quote,service.id=="bodyguard" and CONFIG.bodyguard_diagnostic)
 end
-
-local function is_friendly(ped)
-    for _,ctx in pairs(orders) do
-        if ctx.ped == ped then return true end
-        for _,m in ipairs(ctx.members or {}) do
-            if m.ped == ped then return true end
-        end
-    end
-    return false
-end
-
-local function request(service, term, gear, option)
-    if not nativeBridge:ready() then notice("Install or restart vice_services.asi");return end
-    if orders[service.id] then notice("Service already ordered"); return end
-    -- Keep native spawn queues and before/after snapshots from overlapping.
-    for _,other in pairs(orders) do
-        if other.state=="dispatch" then notice("Wait for the current dispatch"); return end
-    end
-    local quote, why=Order.quote(service,term,gear,option)
-    if not quote then notice(why); return end
-    local owner = player()
-    if not owner then notice("Service unavailable"); return end
-    if not (service.id=="bodyguard" and CONFIG.bodyguard_diagnostic) then
-        local allowed, available, reason = Payments.can_charge(quote.price)
-        balance = available
-        if not allowed then notice(reason); return end
-    end
-    local ctx = { service = service, owner = owner, state = "dispatch", remaining = quote.duration,
-        price = quote.price, duration = quote.duration, gear = quote.gear,
-        transport = quote.transport, is_friendly = is_friendly, bridge=nativeBridge,
-        guard = function() return orders.bodyguard end }
-    orders[service.id] = ctx
-    focus_id = service.id; page = "detail"
-    notice("Dispatching " .. service.label)
-    local ok, err = pcall(service.begin, ctx)
-    if not ok then finish(ctx,"Dispatch failed"); vise.log(tostring(err)) end
-end
-
-local function advance(ctx, dt)
-    if not ctx then return end
-    if player() ~= ctx.owner then finish(ctx,"Service ended: player changed"); return end
-    if ctx.state == "dispatch" then
-        local ok, ready, err = pcall(ctx.service.dispatch, ctx, dt)
-        if not ok then
-            finish(ctx,"Dispatch error; no charge"); vise.log(tostring(ready)); return
-        end
-        if err then finish(ctx,err .. "; no charge"); return end
-        if not ready then return end
-        if ctx.cancelled then finish(ctx,"Order cancelled; no charge"); return end
-        if ctx.diagnostic then finish(ctx,"Diagnostic ended; no charge"); return end
-        vise.log("Vice Services: confirming bank payment for "..ctx.service.id)
-        -- Charge only after the service confirms arrival/readiness.
-        local paid, after, reason = Payments.charge(ctx.price)
-        balance = after
-        if ctx.service.oneShot then
-            -- Treatment is complete. Always let the crew leave, even on a failed debit.
-            ctx.state="active"
-            if paid then ctx.paid_amount=ctx.price else ctx.paymentError=reason end
-            notice(paid and ("Health +"..ctx.healed) or reason)
-            return
-        end
-        if not paid then finish(ctx, reason); return end
-        ctx.paid_amount = ctx.price
-        ctx.state = "active"
-        notice(ctx.service.label .. " active")
-        return
-    end
-    if ctx.remaining then ctx.remaining = math.max(0, ctx.remaining - dt) end
-    if ctx.remaining == 0 then
-        if not ctx.service.command then finish(ctx,"Service expired"); return end
-        if not ctx.ending then
-            local ok,err=pcall(ctx.service.command,ctx,"dismiss")
-            if not ok then finish(ctx,"Service command failed"); vise.log(tostring(err)); return end
-        end
-    end
-    local ok, reason = pcall(ctx.service.tick, ctx, dt)
-    if not ok then finish(ctx,"Service error"); vise.log(tostring(reason))
-    elseif reason then finish(ctx,ctx.paymentError or reason) end
-end
+local function advance(ctx,dt) manager:advance(ctx,dt) end
 
 local function action(label, detail, cb)
     return { kind = "action", label = label, detail = detail, on_select = cb }
@@ -333,7 +260,14 @@ local function rebuild()
                 table.insert(rows, {kind = "info", label = order.vehicle_name})
             end
         end
-        if order.state == "dispatch" then
+        if order.replacements~=nil and (id=="bodyguard" or id=="backup") then
+            table.insert(rows,{kind="info",label="Replacements: "..order.replacements})
+        end
+        if order.state == "dispatch" or order.state=="replacing" then
+            if order.state=="replacing" then
+                table.insert(rows,{kind="info",label="Replacement / time paused"})
+                table.insert(rows,{kind="info",label="Paid: $"..tostring(order.paid_amount).." / Bank"})
+            end
             if not order.diagnostic then
                 table.insert(rows,{kind="info",label="Order: $"..order.price..(order.duration and (" / "..math.floor(order.duration/60).." min") or "")})
             end
@@ -343,7 +277,7 @@ local function rebuild()
                 end))
             end
             if not order.cancelled and not order.result then
-                table.insert(rows, action("Cancel order", nil, function() pending_action = {kind = "cancel", id = id} end))
+                table.insert(rows, action(order.state=="replacing" and "Cancel replacement" or "Cancel order", nil, function() pending_action = {kind = "cancel", id = id} end))
             end
         elseif order.service.oneShot then
             table.insert(rows, {kind="info", label="Health +"..order.healed})
@@ -389,7 +323,7 @@ local function rebuild()
             local base=Order.quote(s,1,1,s.options_default or 1)
             local listed=base and ((s.flex_time and "From $" or "$")..base.price) or "Unavailable"
             if s.id=="bodyguard" and CONFIG.bodyguard_diagnostic then listed="Test" end
-            table.insert(rows, action(s.label, active and (active.state == "active" and "Active" or "Dispatching") or listed, function()
+            table.insert(rows, action(s.label, active and (active.state == "active" and "Active" or (active.state=="replacing" and "Replacing" or "Dispatching")) or listed, function()
                 if orders[s.id] then
                     focus_id = s.id; page = "detail"
                 else
@@ -464,7 +398,7 @@ vise.on_tick(function(dt)
             local cmd = pending_action; pending_action = nil
             local ctx = cmd.id and orders[cmd.id] or nil
             if cmd.kind == "hire" then request(cmd.service,cmd.term,cmd.gear,cmd.option)
-            elseif cmd.kind == "cancel" and ctx and ctx.state == "dispatch" and ctx.service.cancel then
+            elseif cmd.kind == "cancel" and ctx and (ctx.state == "dispatch" or ctx.state=="replacing") and ctx.service.cancel then
                 local ok,err=pcall(ctx.service.cancel,ctx)
                 if not ok then finish(ctx,"Cancellation failed"); vise.log(tostring(err)) else dirty=true end
             elseif cmd.kind == "mode" and ctx and ctx.state == "active" and ctx.service.set_mode then

@@ -5,6 +5,7 @@ local Location = require("vcser_location")
 local Protection = require("vcser_protection")
 local Actor = require("vcser_actor")
 local Policy = require("vcser_ai_policy")
+local Runtime = require("vcser_ai_runtime")
 local Backup = {}
 Backup.radii = {"40 m", "60 m", "90 m"}
 local ZERO = string.rep("\0",16)
@@ -169,7 +170,7 @@ local function spawn_next(ctx)
         ctx.spawn_result={ped=ped,error=err,index=index}
     end)
 end
-local function setup_member(ctx,result)
+local function setup_member(ctx,result,replacement)
     local ped=result.ped
     if not alive(ped) or ped==ctx.owner or (ctx.is_friendly and ctx.is_friendly(ped))
         or not inside(ctx,pos(ped),0) or Location.of(ped)~=0 then return false end
@@ -187,10 +188,11 @@ local function setup_member(ctx,result)
         profile,reason=Actor.start(ctx.bridge,ped,ctx.models[(result.index-1)%#ctx.models+1],"backup")
         if not profile then ctx.failure=reason;return false end
     end
-    table.insert(ctx.members,{ped=ped,post=post,index=result.index,command=99,profile=profile,
-        task=nil,target=nil,patrol_wait=0,goal=nil,goal_age=0})
-    ctx.team_alive=#ctx.members
-    return inside(ctx,pos(ped),0)
+    local member={ped=ped,post=post,index=result.index,command=99,profile=profile,
+        task=nil,target=nil,patrol_wait=0,goal=nil,goal_age=0}
+    if not inside(ctx,pos(ped),0) then Actor.cancel(ctx.bridge,profile);return false end
+    if not replacement then table.insert(ctx.members,member);ctx.team_alive=#ctx.members end
+    return member
 end
 function Backup.dispatch(ctx,dt)
     if ctx.failure then return false,ctx.failure end
@@ -203,7 +205,7 @@ function Backup.dispatch(ctx,dt)
     if ctx.elapsed>85 then return false,"Backup arrival timed out" end
     if ctx.spawn_result then
         local result=ctx.spawn_result; ctx.spawn_result=nil
-        if not setup_member(ctx,result) then return false,"Backup member unavailable" end
+        if not setup_member(ctx,result) then return false,ctx.failure or "Backup member unavailable" end
         ctx.next_member=ctx.next_member+1
     end
     ctx.ai_status=string.format("Deploying team %d/%d",#ctx.members,ctx.team_size)
@@ -239,11 +241,7 @@ function Backup.dispatch(ctx,dt)
 end
 
 local function set_task(m,name,interval,fn)
-    if m.task==name and m.command<interval then return true end
-    if m.retryAt and m.command<m.retryAt then return false end
-    if not fn() then m.task=nil; m.command=0; m.retryAt=0.8; return false end
-    m.retryAt=nil
-    m.task=name; m.command=0; return true
+    return Runtime.issue(m,name,interval,fn,"task","command")
 end
 local function sector_goal(ctx,m)
     -- Each member covers a different wedge of the fixed zone, rather than
@@ -292,12 +290,14 @@ function Backup.tick(ctx,dt)
         end
     end
     ctx.scan_timer=ctx.scan_timer+dt
-    local living=0
+    local living,missing=0,0
     ctx.allianceTimer=(ctx.allianceTimer or 0)-dt
     local refresh=ctx.allianceTimer<=0
     if refresh then ctx.allianceTimer=2 end
     for _,m in ipairs(ctx.members) do
-        if alive(m.ped) then
+        local observed=Actor.loss(m.ped)
+        if observed=="alive" then
+            m.missing_time=0
             living=living+1
             local link=ctx.alliances and ctx.alliances[m.ped]
             if refresh and link then
@@ -318,10 +318,18 @@ function Backup.tick(ctx,dt)
                 if m.task~="return" then stop_task(m) end
                 set_task(m,"return",2,function() return walk(m.ped,m.post,2.5) end)
             end
+        elseif observed=="confirmed_dead" then
+            if not m.loss_reported then m.loss_reported=true;ctx.loss_index=ctx.loss_index or m.index end
+        else
+            m.missing_time=(m.missing_time or 0)+dt
+            if m.missing_time<=30 then missing+=1 end
         end
     end
     ctx.team_alive=living
-    if living==0 then return "Backup team lost" end
+    if living==0 then
+        if missing>0 and not ctx.loss_index then ctx.ai_status="Reconnecting to patrol";return end
+        return "Backup team lost"
+    end
     if not Protection.poll(ctx,dt) then return end
     local elapsed=ctx.scan_timer; ctx.scan_timer=0
     local enemies=Protection.scan(ctx)
@@ -391,6 +399,84 @@ function Backup.tick(ctx,dt)
     elseif returning>0 then ctx.ai_status="Returning to posts"
     else ctx.ai_status="Patrolling zone" end
 end
+-- A replacement fills the original sector, never creates a second team.
+function Backup.replace_begin(ctx,index)
+    local at=nil
+    for i,m in ipairs(ctx.members) do
+        if m.index==index and Actor.loss(m.ped)=="confirmed_dead" then at=i;break end
+    end
+    if not at then return false,"Lost member not confirmed" end
+    local lost=table.remove(ctx.members,at)
+    ctx.alliances[lost.ped]=nil
+    if exists(lost.ped) then ctx.cast:release(lost.ped) end
+    ctx.next_member=index;ctx.spawnRetries=0;ctx.spawnDelay=0
+    ctx.pending=false;ctx.spawn_result=nil;ctx.failure=nil
+    ctx.replacement_elapsed=0;ctx.replacement_member=nil;ctx.replacement_ped=nil
+    ctx.ai_status="Deploying replacement"
+    return true
+end
+function Backup.replace_abort(ctx)
+    local m=ctx.replacement_member
+    if m then Actor.cancel(ctx.bridge,m.profile) end
+    local ped=ctx.replacement_ped
+    if ped and alive(ped) and ctx.alliances[ped] then
+        NPC.clear_tasks(ped,false)
+        Protection.restore(ctx.alliances[ped])
+        call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS","h,b->",ped,false)
+    end
+    if ped then
+        ctx.alliances[ped]=nil
+        if exists(ped) then ctx.cast:release(ped) end
+    end
+    ctx.replacement_member=nil;ctx.replacement_ped=nil;ctx.spawn_result=nil
+    ctx.failure=nil;ctx.loss_index=nil
+    ctx.ai_status="Patrolling with reduced team"
+end
+function Backup.replace_step(ctx,dt)
+    ctx.replacement_elapsed=(ctx.replacement_elapsed or 0)+dt
+    if ctx.cancelled then
+        ctx.cast:tick(dt)
+        if ctx.pending then return false end
+        return false,"Replacement cancelled"
+    end
+    local reason=Backup.tick(ctx,dt)
+    if reason and reason~="Backup team lost" then return false,reason end
+    if ctx.failure then return false,ctx.failure end
+    if ctx.replacement_elapsed>85 then return false,"Replacement arrival timed out" end
+    if ctx.spawn_result then
+        local result=ctx.spawn_result;ctx.spawn_result=nil
+        ctx.replacement_ped=result.ped
+        local m=setup_member(ctx,result,true)
+        if not m then return false,ctx.failure or "Replacement member unavailable" end
+        ctx.replacement_member=m
+    end
+    local m=ctx.replacement_member
+    if m then
+        if not alive(m.ped) or not inside(ctx,pos(m.ped),0) or Location.of(m.ped)~=0 then return false,"Replacement unavailable" end
+        if ctx.bridge then
+            local ok,why=Actor.poll(ctx.bridge,m.profile)
+            if ok==false then return false,why end
+            if ok~=true then return false end
+        end
+        local key=ctx.armed and read("WEAPON::GET_BEST_PED_WEAPON","h,b,b->u32",m.ped,false,false) or nil
+        local armed=not ctx.armed or (type(key)=="number" and key~=0 and key~=0x5595784F and
+            read("WEAPON::IS_WEAPON_VALID","u32->b",key)==true and
+            read("WEAPON::HAS_PED_GOT_WEAPON","h,u32,i32,b->b",m.ped,key,0,false)==true)
+        if armed then
+            table.insert(ctx.members,m);ctx.team_alive=(ctx.team_alive or 0)+1
+            ctx.replacement_member=nil;ctx.replacement_ped=nil;ctx.loss_index=nil
+            ctx.ai_status="Patrol replacement ready";return true
+        end
+        ctx.replacement_gear=(ctx.replacement_gear or 0)+dt
+        if ctx.replacement_gear>8 then return false,"Replacement weapon unavailable" end
+        return false
+    end
+    ctx.spawnDelay=math.max(0,(ctx.spawnDelay or 0)-dt)
+    if not ctx.pending and ctx.spawnDelay==0 then spawn_next(ctx) end
+    ctx.ai_status="Deploying replacement"
+    return false
+end
+
 function Backup.relocate(ctx)
     if Location.of(ctx.owner)~=0 then return false,"Move outdoors first" end
     local center=pos(ctx.owner)
@@ -415,6 +501,7 @@ function Backup.cancel(ctx)
     ctx.ai_status="Cancelling backup"
 end
 function Backup.stop(ctx)
+    if ctx.replacement_member then Actor.cancel(ctx.bridge,ctx.replacement_member.profile) end
     for _,m in ipairs(ctx.members or {}) do Actor.cancel(ctx.bridge,m.profile) end
     if ctx.blip then Nav.remove_blip(ctx.blip); ctx.blip=nil end
     if ctx.cast then

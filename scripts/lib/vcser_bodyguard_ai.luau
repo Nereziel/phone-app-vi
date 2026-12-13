@@ -8,6 +8,7 @@ local Protection = require("vcser_protection")
 local Gear = require("vcser_equipment")
 local Actor = require("vcser_actor")
 local Policy = require("vcser_ai_policy")
+local Runtime = require("vcser_ai_runtime")
 local AI = {}
 AI.transports = {"Auto", "Car", "Motorcycle", "Scooter", "On foot"}
 -- Model keys from the VISE vehicle and ped catalogs. Scooter = mobility scooter.
@@ -441,6 +442,9 @@ function AI.begin(ctx,config)
     ctx.command_time=0
     ctx.scan_timer=0
     ctx.last_target=nil
+    if ctx.resume_point and distance(pos(ctx.owner),ctx.resume_point)>60 then
+        ctx.failure="Replacement post too far away";return
+    end
     local model_config=ctx.diagnostic and {model=config.model or "s_m_x_privatesecuritybodyguard_00"} or config
     ctx.model,ctx.guard_name=choose_guard(model_config,not ctx.diagnostic and ctx.gear or nil)
     if not ctx.model then ctx.failure="No available bodyguard model"; return end
@@ -765,12 +769,9 @@ local function health_ratio(ped)
     return Actor.ratio(ped)
 end
 local function next_task(ctx,name,status,fn,interval)
-    if ctx.ai~=name or ctx.command_time>=(interval or 3) then
-        local ok=fn()
-        if ok==false then return false end
-        state(ctx,name,status)
-    end
-    return true
+    local ok,issued=Runtime.issue(ctx,name,interval or 3,fn,"ai","command_time")
+    if issued then state(ctx,name,status) end
+    return ok
 end
 function AI.set_mode(ctx,mode)
     if mode~="follow" and mode~="hold" then return end
@@ -793,7 +794,14 @@ end
 
 function AI.tick(ctx,dt)
     ctx.cast:tick(dt)
-    if not alive(ctx.ped) then return "Bodyguard lost" end
+    local observed=Actor.loss(ctx.ped)
+    if observed=="confirmed_dead" then return "Bodyguard lost","confirmed_dead" end
+    if observed~="alive" then
+        ctx.missing_time=(ctx.missing_time or 0)+dt;ctx.ai_status="Reconnecting to guard"
+        if ctx.missing_time>30 then return "Bodyguard unavailable" end
+        return
+    end
+    ctx.missing_time=0
     if not alive(ctx.owner) then return "Customer unavailable" end
     maintain_alliance(ctx,dt)
     if ctx.hostileRelation or (ctx.allianceFailures or 0)>=2 then return "Bodyguard alliance lost" end
@@ -865,6 +873,7 @@ function AI.tick(ctx,dt)
         end
     end
     local h=health_ratio(ctx.ped)
+    local injured=Policy.injured(ctx,h)
     local t,rank=Protection.pick(Protection.scan(ctx),g,ctx.last_target)
     if t and not ctx.last_target and member(ctx.ped,ctx.party) then
         -- The group follow task can override defense. Keep the ally faction and buddy link.
@@ -876,7 +885,7 @@ function AI.tick(ctx,dt)
         ctx.last_target=nil
         if ctx.mode~="hold" then ctx.allied=sync_group(ctx,true) end
     end
-    if t and Policy.injured(ctx,h) then
+    if t and injured then
         ctx.last_target=t
         next_task(ctx,"retreat","Injured; retreating",function()
             if ctx.mode=="hold" and ctx.hold_point then
