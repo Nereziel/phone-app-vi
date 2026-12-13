@@ -1,6 +1,7 @@
 -- Shared defensive policy. Each order owns its evidence and its patrol boundary.
 local NPC = require("npc_director")
 local Location = require("vcser_location")
+local Nearby = require("vcser_nearby")
 local Protection = {}
 local function read(name,sig,...)
     local ok,a,b,c=pcall(vise.native.call,name,sig,...)
@@ -127,13 +128,24 @@ function Protection.scan(ctx)
             add(buffer.readstring(out,0,16))
         end
     end
+    -- The complete bounded player-nearby list is more useful than repeatedly
+    -- asking only for the closest ped. Remote team posts still need local probes.
+    local playerList,full
+    if s.wide and victim_allowed(ctx,ctx.owner,ownerPos) then
+        playerList,full=Nearby.copy(ctx.owner,"ped")
+        s.playerListComplete=playerList~=nil and not full and #playerList>0
+        if playerList then for _,h in ipairs(playerList) do add(h) end end
+    elseif s.wide then
+        s.playerListComplete=false
+    end
     for victim,info in pairs(s.victims) do
         local p=victim==ctx.owner and ownerPos or pos(victim)
         if victim_allowed(ctx,victim,p) then
             victims[victim]=info
             add(info.melee)
             add(info.source)
-            if s.wide or victim==ctx.owner then
+            local covered=s.playerListComplete and ownerPos and dist(p,ownerPos)<=25
+            if (s.wide or victim==ctx.owner) and not covered then
                 probe(p,0,0)
                 for i=0,3 do
                     local a=i*math.pi/2
@@ -143,6 +155,9 @@ function Protection.scan(ctx)
                         probe(p,12*math.cos(a+0.78),12*math.sin(a+0.78))
                     end
                 end
+            elseif victim==ctx.owner then
+                -- Keep one cheap immediate probe between wide snapshots.
+                probe(p,0,0)
             end
         end
     end
