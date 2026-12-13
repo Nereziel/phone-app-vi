@@ -15,7 +15,6 @@ local CONFIG = {
     model = nil,
     price = 500,
     duration = 600, -- seconds of active script time
-    payment_account = "wallet", -- wallet or bank; no automatic fallback
     armed = true, -- keep suitable personal weapons or request standard loadout
     armour_chance = 0.6, -- chance to supplement existing supported armour zones
     backup_price = 2500,
@@ -126,12 +125,11 @@ local function request(service, transport)
     if orders[service.id] then notice("Service already ordered"); return end
     local owner = player()
     if not owner then notice("Service unavailable"); return end
-    local account = CONFIG.payment_account
-    local allowed, available, reason = Payments.can_charge(account, service.price)
+    local allowed, available, reason = Payments.can_charge(service.price)
     balance = available
     if not allowed then notice(reason); return end
     local ctx = { service = service, owner = owner, state = "dispatch", remaining = service.duration,
-        transport = transport, is_friendly = is_friendly, payment_account = account }
+        transport = transport, is_friendly = is_friendly }
     orders[service.id] = ctx
     focus_id = service.id; page = "detail"
     notice("Dispatching " .. service.label)
@@ -151,7 +149,7 @@ local function advance(ctx, dt)
         if not ready then return end
         if ctx.cancelled then finish(ctx,"Order cancelled; no charge"); return end
         -- Charge only after the service confirms arrival/readiness.
-        local paid, after, reason = Payments.charge(ctx.payment_account, ctx.service.price)
+        local paid, after, reason = Payments.charge(ctx.service.price)
         balance = after
         if not paid then finish(ctx, reason); return end
         ctx.paid_amount = ctx.service.price
@@ -173,7 +171,7 @@ end
 local function rebuild()
     local order = focus_id and orders[focus_id] or nil
     local rows = {
-        { kind = "info", label = Payments.label(CONFIG.payment_account) .. ": " .. (balance and ("$" .. tostring(balance)) or "unavailable") },
+        { kind = "info", label = "Bank: " .. (balance and ("$" .. tostring(balance)) or "unavailable") },
         { kind = "info", label = status },
     }
     if page == "confirm" and selected_service and not orders[selected_service.id] then
@@ -184,7 +182,7 @@ local function rebuild()
             table.insert(rows, {kind = "choice", label = service.options_label or "Arrival", choices = service.transports,
                 value = transport_index, on_change = function(v) transport_index = v end})
         end
-        table.insert(rows, action("Confirm hire", "$" .. service.price, function()
+        table.insert(rows, action("Pay by bank", "$" .. service.price, function()
             pending_action = { kind = "hire", service = service,
                 transport = service.transports and service.transports[transport_index] or nil }
             page = "home"; selected_service = nil; dirty = true
@@ -222,7 +220,7 @@ local function rebuild()
             end
         else
             if order.paid_amount then
-                table.insert(rows, {kind = "info", label = "Paid: $" .. tostring(order.paid_amount) .. " / " .. Payments.label(order.payment_account)})
+                table.insert(rows, {kind = "info", label = "Paid: $" .. tostring(order.paid_amount) .. " / Bank"})
             end
             local seconds = math.ceil(order.remaining)
             table.insert(rows, { kind = "info", label = string.format("Time left: %02d:%02d", math.floor(seconds / 60), seconds % 60) })
@@ -327,7 +325,7 @@ vise.on_tick(function(dt)
         refresh = refresh - dt
         if refresh <= 0 then
             refresh = 1
-            if app.visible then balance = Payments.balance(CONFIG.payment_account); dirty = true end
+            if app.visible then balance = Payments.balance(); dirty = true end
         end
     elseif pending_action then
         pending_action = nil

@@ -16,7 +16,7 @@ enable_overlay = true
 enable_luau_watch = true
 ```
 
-Open the in-game phone and select Vice Services. Use the phone toolkit's keyboard or controller navigation. Select Bodyguard, choose an arrival mode and confirm. The default price is $500 for ten minutes of active service. The configured payment account is debited only after arrival; orders that fail before arrival are not charged.
+Open the in-game phone and select Vice Services. Use the phone toolkit's keyboard or controller navigation. Select Bodyguard, choose an arrival mode and confirm. The default price is $500 for ten minutes of active service. The in-game bank account is debited only after arrival; orders that fail before arrival are not charged.
 
 ## Arrival modes
 
@@ -66,7 +66,7 @@ All project-owned modules in `scripts/lib/` use the `vcser_` prefix. Upstream VI
 
 ## Payments
 
-`scripts/lib/vcser_payments.luau` centralizes currency access through the documented `VISE::_ADD_CASH` bridge. The default `CONFIG.payment_account = "wallet"` preserves the previous behavior. Set it to `"bank"` to debit the actual in-game bank bucket instead. The app shows the chosen account's balance and the confirmed payment in the active service detail.
+`scripts/lib/vcser_payments.luau` centralizes bank-only payments through the documented `VISE::_ADD_CASH` bridge (bank pathset `0x545AA73A`). All services charge the actual in-game bank account exclusively. There is no account selector or cash fallback, even if the player has sufficient cash on hand. The app shows the bank balance and the confirmed payment in the active service detail.
 
 Funds are checked when the order is submitted and again before activation. A failed or cancelled dispatch does not initiate a debit. The adapter verifies the returned balance and never retries an uncertain debit, automatically switches accounts, or issues a blind refund. Read and debit are separate native calls; this is not an atomic transaction.
 
