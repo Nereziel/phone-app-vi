@@ -18,4 +18,5 @@ jobs:
         with:
           node-version: '22'
       - run: npm install --no-save --package-lock=false --ignore-scripts luau-web@1.5.1
+      - run: node tests/contracts.mjs
       - run: node tests/services.mjs
