@@ -6,6 +6,7 @@
 local PhoneApp = require("phone_app")
 local BodyguardAI = require("vcser_bodyguard_ai")
 local BackupAI = require("vcser_backup_ai")
+local Payments = require("vcser_payments")
 local WorldNav = require("world_nav")
 
 local CONFIG = {
@@ -14,7 +15,7 @@ local CONFIG = {
     model = nil,
     price = 500,
     duration = 600, -- seconds of active script time
-    wallet = 0x96F2DE61,
+    payment_account = "wallet", -- wallet or bank; no automatic fallback
     armed = true, -- keep suitable personal weapons or request standard loadout
     armour_chance = 0.6, -- chance to supplement existing supported armour zones
     backup_price = 2500,
@@ -45,13 +46,7 @@ local function player()
     return nil
 end
 
-local function wallet(delta)
-    local ok, amount = native("VISE::_ADD_CASH", "u32,i64->i64", CONFIG.wallet, delta)
-    if ok and type(amount) == "number" and amount >= 0 then return amount end
-    return nil
-end
-
--- Each service implements begin, dispatch, tick and stop; the app owns payment.
+-- Each service implements begin, dispatch, tick and stop; the payment adapter owns currency access.
 local services = {}
 local bodyguard = {
     id = "bodyguard",
@@ -130,11 +125,13 @@ end
 local function request(service, transport)
     if orders[service.id] then notice("Service already ordered"); return end
     local owner = player()
-    local available = wallet(0)
-    if not owner or available == nil then notice("Service unavailable"); return end
-    if available < service.price then notice("Not enough cash"); return end
+    if not owner then notice("Service unavailable"); return end
+    local account = CONFIG.payment_account
+    local allowed, available, reason = Payments.can_charge(account, service.price)
+    balance = available
+    if not allowed then notice(reason); return end
     local ctx = { service = service, owner = owner, state = "dispatch", remaining = service.duration,
-        transport = transport, is_friendly = is_friendly }
+        transport = transport, is_friendly = is_friendly, payment_account = account }
     orders[service.id] = ctx
     focus_id = service.id; page = "detail"
     notice("Dispatching " .. service.label)
@@ -154,18 +151,10 @@ local function advance(ctx, dt)
         if not ready then return end
         if ctx.cancelled then finish(ctx,"Order cancelled; no charge"); return end
         -- Charge only after the service confirms arrival/readiness.
-        local before = wallet(0)
-        if before == nil or before < ctx.service.price then
-            finish(ctx,"Payment unavailable; no charge"); return
-        end
-        local after = wallet(-ctx.service.price)
-        if after ~= before - ctx.service.price then
-            -- Do not retry an uncertain debit, which could double-charge.
-            finish(ctx,"Payment unconfirmed; check wallet")
-            vise.log("Vice Services debit mismatch: before=" .. tostring(before) .. " after=" .. tostring(after))
-            return
-        end
+        local paid, after, reason = Payments.charge(ctx.payment_account, ctx.service.price)
         balance = after
+        if not paid then finish(ctx, reason); return end
+        ctx.paid_amount = ctx.service.price
         ctx.state = "active"
         notice(ctx.service.label .. " active")
         return
@@ -184,7 +173,7 @@ end
 local function rebuild()
     local order = focus_id and orders[focus_id] or nil
     local rows = {
-        { kind = "info", label = "Wallet: " .. (balance and ("$" .. tostring(balance)) or "unavailable") },
+        { kind = "info", label = Payments.label(CONFIG.payment_account) .. ": " .. (balance and ("$" .. tostring(balance)) or "unavailable") },
         { kind = "info", label = status },
     }
     if page == "confirm" and selected_service and not orders[selected_service.id] then
@@ -232,6 +221,9 @@ local function rebuild()
                 table.insert(rows, action("Cancel order", nil, function() pending_action = {kind = "cancel", id = id} end))
             end
         else
+            if order.paid_amount then
+                table.insert(rows, {kind = "info", label = "Paid: $" .. tostring(order.paid_amount) .. " / " .. Payments.label(order.payment_account)})
+            end
             local seconds = math.ceil(order.remaining)
             table.insert(rows, { kind = "info", label = string.format("Time left: %02d:%02d", math.floor(seconds / 60), seconds % 60) })
             if order.service.set_mode then
@@ -335,7 +327,7 @@ vise.on_tick(function(dt)
         refresh = refresh - dt
         if refresh <= 0 then
             refresh = 1
-            if app.visible then balance = wallet(0); dirty = true end
+            if app.visible then balance = Payments.balance(CONFIG.payment_account); dirty = true end
         end
     elseif pending_action then
         pending_action = nil

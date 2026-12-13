@@ -16,7 +16,7 @@ enable_overlay = true
 enable_luau_watch = true
 ```
 
-Open the in-game phone and select Vice Services. Use the phone toolkit's keyboard or controller navigation. Select Bodyguard, choose an arrival mode and confirm. The default price is $500 for ten minutes of active service. The wallet is debited only after arrival; orders that fail before arrival are not charged.
+Open the in-game phone and select Vice Services. Use the phone toolkit's keyboard or controller navigation. Select Bodyguard, choose an arrival mode and confirm. The default price is $500 for ten minutes of active service. The configured payment account is debited only after arrival; orders that fail before arrival are not charged.
 
 ## Arrival modes
 
@@ -63,6 +63,16 @@ Controls: arrow keys or D-pad to select; left/right to change arrival or radius;
 The service interface is independent of the phone UI. Configuration for price, duration, optional fixed bodyguard model, loadout and armour chance is in `scripts/vice_services.luau`. Arrival model pools, personnel roster, weapon-name lookup and AI logic are in `scripts/lib/vcser_bodyguard_ai.luau`.
 
 All project-owned modules in `scripts/lib/` use the `vcser_` prefix. Upstream VISE library names are unchanged.
+
+## Payments
+
+`scripts/lib/vcser_payments.luau` centralizes currency access through the documented `VISE::_ADD_CASH` bridge. The default `CONFIG.payment_account = "wallet"` preserves the previous behavior. Set it to `"bank"` to debit the actual in-game bank bucket instead. The app shows the chosen account's balance and the confirmed payment in the active service detail.
+
+Funds are checked when the order is submitted and again before activation. A failed or cancelled dispatch does not initiate a debit. The adapter verifies the returned balance and never retries an uncertain debit, automatically switches accounts, or issues a blind refund. Read and debit are separate native calls; this is not an atomic transaction.
+
+The bridge updates the game inventory balance and attempts to refresh the game's money display. It does not expose a documented BuckMe purchase-history interface. BuckMe balance refresh and transaction history must be tested separately in-game; no BuckMe ledger entries are fabricated by this app.
+
+See [VISE cash API](https://github.com/letilav0/VISE/blob/main/core/include/vise/cash.hpp).
 
 ## Compatibility and limitations
 
