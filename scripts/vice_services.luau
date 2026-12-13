@@ -1,10 +1,11 @@
--- Vice Services v0.6 | VISE Luau
+-- Vice Services v0.7 | VISE Luau
 -- Install: copy the repository scripts/ tree into <runner>/scripts/.
 -- Requires the upstream phone_app, npc_director and world_nav modules.
 local Display = require("vcser_display")
 -- All native calls are made from the script tick (or cleanup during unload).
 local PhoneApp = require("phone_app")
 local BodyguardAI = require("vcser_bodyguard_ai")
+local Driver = require("vcser_chauffeur")
 local BackupAI = require("vcser_backup_ai")
 local Payments = require("vcser_payments")
 local PhoneInput = require("vcser_phone_input")
@@ -24,6 +25,9 @@ local CONFIG = {
     bodyguard_trace = true, -- temporary dispatch diagnostics in vise.log
     bodyguard_diagnostic = false, -- true: free on-foot spawn/follow test only
     show_guard_blips = true,
+    chauffeur_price = 350,
+    chauffeur_duration = 1200,
+    show_chauffeur_blip = true,
     backup_price = 2500,
     backup_duration = 600,
     phone_input = "standard", -- standard (arrows / pad) or numpad (separate keys)
@@ -86,6 +90,13 @@ local backup = {
 }
 table.insert(services, bodyguard)
 table.insert(services, backup)
+table.insert(services, {
+    id="chauffeur", label="Chauffeur",
+    price=CONFIG.chauffeur_price, duration=CONFIG.chauffeur_duration,
+    transports=Driver.styles, options_label="Driving style", options_default=2,
+    begin=Driver.begin, dispatch=Driver.dispatch, tick=Driver.tick,
+    stop=Driver.stop, cancel=Driver.cancel, command=Driver.command,
+})
 
 -- One live order per service; personal protection and a patrol can coexist.
 local orders = {}
@@ -143,7 +154,8 @@ local function request(service, transport)
         if not allowed then notice(reason); return end
     end
     local ctx = { service = service, owner = owner, state = "dispatch", remaining = service.duration,
-        transport = transport, is_friendly = is_friendly }
+        transport = transport, is_friendly = is_friendly,
+        guard = function() return orders.bodyguard end }
     orders[service.id] = ctx
     focus_id = service.id; page = "detail"
     notice("Dispatching " .. service.label)
@@ -174,7 +186,10 @@ local function advance(ctx, dt)
         return
     end
     ctx.remaining = math.max(0, ctx.remaining - dt)
-    if ctx.remaining <= 0 then finish(ctx,"Service expired"); return end
+    if ctx.remaining <= 0 then
+        if not ctx.service.command then finish(ctx,"Service expired"); return end
+        if not ctx.ending then ctx.service.command(ctx,"dismiss") end
+    end
     local ok, reason = pcall(ctx.service.tick, ctx, dt)
     if not ok then finish(ctx,"Service error"); vise.log(tostring(reason))
     elseif reason then finish(ctx,reason) end
@@ -199,12 +214,16 @@ local function rebuild()
         local outside = interior == 0
         local available = interior ~= nil and (outside or service.id=="bodyguard")
         if not available then
-            table.insert(rows, {kind="info", label=interior and "Backup needs an outdoor zone" or "Location unavailable"})
+            table.insert(rows, {kind="info", label=interior and (service.id=="chauffeur" and "Park outside first" or "Backup needs an outdoor zone") or "Location unavailable"})
         elseif not outside then
             table.insert(rows, {kind="info", label="Indoors: on foot only"})
         elseif service.transports then
             table.insert(rows, {kind = "choice", label = service.options_label or "Arrival", choices = service.transports,
                 value = transport_index, on_change = function(v) transport_index = v end})
+        end
+        if available and service.id=="chauffeur" then
+            table.insert(rows, {kind="info", label="Order from your parked car"})
+            table.insert(rows, {kind="info", label="Exit, then board as passenger"})
         end
         if available then
             local diagnostic = service.id=="bodyguard" and CONFIG.bodyguard_diagnostic
@@ -242,6 +261,11 @@ local function rebuild()
             end
         end
         if order.state == "dispatch" then
+            if order.canBoard and not order.cancelled then
+                table.insert(rows, action("Board as passenger", nil, function()
+                    pending_action = {kind="driver", id=id, command="board"}
+                end))
+            end
             if not order.cancelled then
                 table.insert(rows, action("Cancel order", nil, function() pending_action = {kind = "cancel", id = id} end))
             end
@@ -251,6 +275,20 @@ local function rebuild()
             end
             local seconds = math.ceil(order.remaining)
             table.insert(rows, { kind = "info", label = string.format("Time left: %02d:%02d", math.floor(seconds / 60), seconds % 60) })
+            if order.service.command and not order.ending then
+                local function command(label, name)
+                    table.insert(rows, action(label, nil, function()
+                        pending_action = {kind="driver", id=id, command=name}
+                    end))
+                end
+                if order.route then
+                    command("Stop and wait", "stop")
+                else
+                    command("Drive to waypoint", "drive")
+                    command("Pick me up", "pickup")
+                    command("Board as passenger", "board")
+                end
+            end
             if order.service.set_mode then
                 local hold = order.mode == "hold"
                 table.insert(rows, action(hold and "Follow me" or "Wait here", nil, function()
@@ -349,6 +387,12 @@ vise.on_tick(function(dt)
             elseif cmd.kind == "relocate" and ctx and ctx.state == "active" and ctx.service.relocate then
                 local ok, moved, reason = pcall(ctx.service.relocate,ctx)
                 notice(ok and moved and "Zone moved" or (ok and reason or "Could not move zone"))
+            elseif cmd.kind=="driver" and cmd.command=="board" and ctx and ctx.canBoard and ctx.state=="dispatch" then
+                ctx.service.command(ctx,"board")
+                dirty=true
+            elseif (cmd.kind=="driver" or cmd.kind=="dismiss") and ctx and ctx.state=="active" and ctx.service.command then
+                ctx.service.command(ctx,cmd.command or "dismiss")
+                dirty=true
             elseif cmd.kind == "dismiss" and ctx and ctx.state == "active" then
                 finish(ctx,ctx.service.label .. " dismissed")
             end
@@ -356,7 +400,8 @@ vise.on_tick(function(dt)
         for _,service in ipairs(services) do
             advance(orders[service.id],dt)
             local ctx = orders[service.id]
-            if ctx and CONFIG.show_guard_blips then Markers.sync(ctx,dt,alive) end
+            local show = if service.id=="chauffeur" then CONFIG.show_chauffeur_blip else CONFIG.show_guard_blips
+            if ctx and show then Markers.sync(ctx,dt,alive) end
         end
         WorldNav.tick()
         refresh = refresh - dt

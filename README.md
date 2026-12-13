@@ -2,13 +2,23 @@
 
 ![Vice Services app icon](scripts/icons/vice_services.png)
 
-A VISE Luau phone app for on-demand paid NPC services. Version 0.6 adds location-aware arrivals and individual guard blips to the handset app.
+A VISE Luau phone app for on-demand paid NPC services. Version 0.7 adds a chauffeur with waypoint navigation, pickup and a separate driver blip.
 
 ## Installation
 
 Copy this repository's `scripts/` tree into the VISE runner's `scripts/` directory, preserving the `lib/` and `icons/` subdirectories. Do not remove the upstream VISE libraries. Use VISE 0.5.0 with the native bridge, phone_app, npc_director, world_nav and the stock UI kit (ui_kit_draw.luau, ui_kit_font.luau and ui_kit_atlas.png). Vice Services does not require enable_overlay. Keep existing settings for other mods.
 
 Open the in-game phone and select Vice Services. Use the phone toolkit's keyboard or controller navigation. Select Bodyguard, choose an arrival mode and confirm. The default price is $500 for ten minutes of active service. The in-game bank account is debited only after arrival; orders that fail before arrival are not charged.
+
+## Chauffeur
+
+1. Park outside. Stay in the car and order **Chauffeur** in Vice Services. The selected car is the one you occupy. Ownership is not verified. A following bodyguard needs a second passenger seat.
+2. Select Relaxed, Normal or Express (target speeds 10, 15 or 21 m/s, subject to traffic). Confirm and exit the driver seat. The driver approaches on foot and boards. Leave the car stopped.
+3. Once the driver takes the wheel, use **Board as passenger** within 12 m or enter manually. The bank charge ($350 for 20 minutes by default) requires both driver and customer to be seated. Cancel before activation or let the 90-second handoff expire without a charge.
+4. Set a map waypoint on a reachable road. Select **Drive to waypoint**. The chauffeur waits for a following bodyguard to board. Select **Wait here** in Bodyguard to travel without waiting. The driver updates the route when the destination changes by over 8 m. Removing the waypoint requests a stop.
+5. **Stop and wait** brakes where the vehicle is. **Pick me up** requests a nearby road while you are outside on foot. Keep the vehicle within streaming range. **Dismiss** and expiry request a stop before the driver exits. The script never deletes your car.
+
+Settings in scripts/vice_services.luau include chauffeur_price, chauffeur_duration (seconds) and show_chauffeur_blip. The driver uses an objective-color entity blip. The phone shows straight-line distance. The script retries a stalled drive twice before stopping. Navigation, braking, passenger entry, model availability, marker appearance and vehicle retention still need live verification. Reloading mid-trip can interrupt cleanup.
 
 ## Location and map
 
@@ -46,7 +56,7 @@ Select **Backup** in the phone app, choose a patrol radius (40, 60 or 90 m), and
 - The zone does not track the player. **Move zone here** explicitly relocates the centre to a nearby player position (within twice the current radius), if suitable posts exist.
 - **Withdraw team** ends the service. No automatic replacement of lost members or automatic refunds after activation.
 - The team is charged only when all four members are present in the zone and their equipment is confirmed (when armed is enabled). Cancelled or failed deployments are not charged.
-- The bodyguard and one backup team can run simultaneously. Open either active service from the home menu to manage it independently.
+- The chauffeur, bodyguard and one backup team can run simultaneously. Open any active service from the home menu to manage it independently.
 
 Controls: arrow keys or D-pad to select; left/right to change arrival or radius; Enter/A to confirm; Backspace/B to return. The app keeps orders running when the phone is closed.
 

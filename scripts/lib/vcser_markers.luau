@@ -2,6 +2,7 @@
 local Nav = require("world_nav")
 local Markers = {}
 local solo = {color=0x96085F9C, scale=1.0} -- COLOR_YELLOW
+local chauffeur = {color=0x0490DEB3, scale=1.15} -- COLOR_OBJECTIVE
 local team = {color=0x41DD2EAF, scale=0.78} -- COLOR_WHITE
 
 function Markers.clear(ctx)
@@ -20,7 +21,7 @@ function Markers.sync(ctx, dt, alive)
     local ids = ctx.markers or {}
     ctx.markers = ids
     local wanted = {}
-    if ctx.ped then wanted[ctx.ped] = solo end
+    if ctx.ped then wanted[ctx.ped] = ctx.service and ctx.service.id=="chauffeur" and chauffeur or solo end
     for _,m in ipairs(ctx.members or {}) do wanted[m.ped] = team end
     for ped,style in pairs(wanted) do
         if not alive(ped) then
