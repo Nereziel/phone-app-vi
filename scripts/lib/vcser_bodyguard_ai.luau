@@ -179,6 +179,7 @@ local function update_equipment(ctx,dt)
     ctx.gear_poll=0
     local key=held_weapon(ctx.ped)
     if key then
+        ctx.weapon_confirmed=true
         ctx.weapon_name=personal_weapons[key] or string.format("Weapon 0x%08X",key)
         -- A requested collection can arrive asynchronously; wait for its
         -- expected pistol or allow the full observation window to elapse.
@@ -186,9 +187,18 @@ local function update_equipment(ctx,dt)
             ctx.gear_pending=false
         end
     elseif ctx.gear_elapsed>=5 then
+        ctx.weapon_confirmed=false
         ctx.weapon_name="Not confirmed"
         ctx.gear_pending=ctx.gear_elapsed<30
     end
+end
+
+local function equipment_ready(ctx)
+    if not ctx.armed then return true end
+    if ctx.weapon_confirmed and not ctx.gear_pending then return true end
+    if not ctx.gear_pending or (ctx.gear_elapsed or 0)>=30 then return false,"Bodyguard weapon unavailable" end
+    ctx.ai_status="Confirming equipment"
+    return false
 end
 
 local function pos(h)
@@ -284,7 +294,7 @@ local function on_foot(ctx,reason)
     state(ctx,"spawn_ped",reason or "Approaching on foot")
     trace("queueing NPC model "..tostring(ctx.model))
     ctx.cast:spawn_async({model=ctx.model,x=q.x,y=q.y,z=q.z,heading=0,
-        snap_ground=not indoors,behavior="none",block_non_temp_events=true,
+        snap_ground=false,behavior="none",block_non_temp_events=true,
         search_radius=3,timeout_ms=15000,tag="vice_guard"},function(ped,err)
         trace("NPC spawn callback: "..(ped and "handle received" or tostring(err)))
         ctx.spawn_result={ped=ped,error=err}
@@ -304,10 +314,25 @@ local function spawn_driver(ctx)
     local p=pos(ctx.ride)
     if not p then on_foot(ctx,"New vehicle unavailable; walking"); return end
     local heading=ctx.spawn.heading
+    local q=nil
+    for i=0,5 do
+        local a=heading+math.pi/2+i*math.pi/3
+        local x,y=p.x+3.5*math.cos(a),p.y+3.5*math.sin(a)
+        local nx,ny,nz=read("PATH::_FIND_CLOSEST_NAVMESH_POINT","v3,f32,i32->v3",x,y,p.z,4.0,0)
+        if finite(nx) and finite(ny) and finite(nz) and (nx~=0 or ny~=0 or nz~=0) then
+            local v={x=nx,y=ny,z=nz}
+            if distance(p,v)>=2 and distance(p,v)<=8 and math.abs(nz-p.z)<2 and Location.at(v)==0 then
+                local out=buffer.create(16)
+                if read("PED::GET_CLOSEST_PED","v3,f32,b,b,buf,b,b,b,b->b",
+                    nx,ny,nz,3.0,true,true,out,false,false,false,false)==false then q=v; break end
+            end
+        end
+    end
+    if not q then on_foot(ctx,"No safe driver spawn; walking"); return end
     state(ctx,"spawn_ped","Preparing driver")
     trace("queueing NPC model "..tostring(ctx.model))
-    ctx.cast:spawn_async({model=ctx.model,x=p.x+2,y=p.y+2,z=p.z,
-        heading=heading,snap_ground=true,behavior="none",block_non_temp_events=true,
+    ctx.cast:spawn_async({model=ctx.model,x=q.x,y=q.y,z=q.z,
+        heading=heading,snap_ground=false,behavior="none",block_non_temp_events=true,
         search_radius=3,timeout_ms=15000,tag="vice_guard"},function(ped,err)
         trace("NPC spawn callback: "..(ped and "handle received" or tostring(err)))
         ctx.spawn_result={ped=ped,error=err}
@@ -342,7 +367,8 @@ function AI.begin(ctx,config)
     ctx.armed=config.armed~=false
     ctx.armour_chance=math.clamp(tonumber(config.armour_chance) or 0.6,0,1)
     ctx.mode="follow"
-    ctx.proactive=true
+    ctx.proactive=config.proactive_defense~=false
+    ctx.defend_wanted_police=config.defend_wanted_police~=false
     ctx.cast=NPC.Director.new({default_cleanup_mode="release",auto_cleanup_on_unload=false,
         prune_dead_on_tick=false})
     ctx.elapsed=0
@@ -414,8 +440,9 @@ local function set_buddy(ctx,enabled)
     end
     local linked=read("PED::_ARE_BOTH_PEDS_IN_SAME_BUDDY_GROUP","h,h->b",ctx.owner,ctx.ped)
     if linked==false and not ctx.last_target then
-        ctx.addedBuddy=call("PED::_BUDDY_ADD_PED","h,h->",ctx.owner,ctx.ped)
+        local accepted=call("PED::_BUDDY_ADD_PED","h,h->",ctx.owner,ctx.ped)
         linked=read("PED::_ARE_BOTH_PEDS_IN_SAME_BUDDY_GROUP","h,h->b",ctx.owner,ctx.ped)
+        if accepted and linked==true then ctx.addedBuddy=true end
     end
     if not ctx.buddyMode or linked==false then
         ctx.buddyMode=call("PED::_SET_ENABLE_BUDDY_MODE","h,b->",ctx.ped,true)
@@ -461,6 +488,7 @@ local function maintain_alliance(ctx,dt)
     if ctx.group_timer>0 then return end
     ctx.group_timer=2
     ctx.allied=sync_group(ctx,true)
+    ctx.allianceFailures=ctx.allied and 0 or (ctx.allianceFailures or 0)+1
 end
 
 function AI.dispatch(ctx,dt)
@@ -536,8 +564,11 @@ function AI.dispatch(ctx,dt)
         end
     elseif ctx.ai=="spawn_ped" then
         if ctx.spawn_result then
-            if ctx.spawn_result.ped==ctx.owner then return false,"Invalid bodyguard handle" end
-            ctx.ped=ctx.spawn_result.ped
+            local spawned=ctx.spawn_result.ped
+            if spawned==ctx.owner or (spawned and ctx.is_friendly and ctx.is_friendly(spawned)) then
+                return false,"Invalid bodyguard handle"
+            end
+            ctx.ped=spawned
             if ctx.cancelled then return false,"Order cancelled" end
             if not alive(ctx.ped) then return false,"Bodyguard spawn failed" end
             if ctx.diagnostic then
@@ -567,10 +598,10 @@ function AI.dispatch(ctx,dt)
             call("VEHICLE::SET_VEHICLE_ENGINE_ON","h,b,b,b->",ctx.ride,true,true,false)
             state(ctx,"drive","En route by "..ctx.spec.label)
             ctx.last_goal=nil; ctx.stalled=0; ctx.last_distance=nil
-        elseif ctx.phase_time>5 then release_vehicle(ctx); foot_arrival(ctx) end
+        elseif ctx.phase_time>5 then release_vehicle(ctx); ctx.actual_transport="On foot"; ctx.vehicle_name=nil; foot_arrival(ctx) end
     elseif ctx.ai=="drive" then
         if not alive(ctx.ped) then return false,"Bodyguard lost before arrival" end
-        if not is_driver(ctx.ped,ctx.ride) then release_vehicle(ctx); foot_arrival(ctx); return false end
+        if not is_driver(ctx.ped,ctx.ride) then release_vehicle(ctx); ctx.actual_transport="On foot"; ctx.vehicle_name=nil; foot_arrival(ctx); return false end
         local d=distance(pos(ctx.ride),p)
         if d<14 or (ctx.command_time>=2 and Location.of(ctx.owner)~=0) then stop_ride(ctx)
         elseif ctx.command_time>=2 or not ctx.last_goal then
@@ -597,7 +628,7 @@ function AI.dispatch(ctx,dt)
         if not alive(ctx.ped) then return false,"Bodyguard lost before arrival" end
         local d=distance(pos(ctx.ped),p)
         if not ctx.diagnostic then maintain_alliance(ctx,dt) end
-        if ctx.hostileRelation then return false,"Bodyguard alliance lost" end
+        if ctx.hostileRelation or (ctx.allianceFailures or 0)>=2 then return false,"Bodyguard alliance lost" end
         if ctx.diagnostic then
             -- Exercise only the basic follow task; never activate or bill a diagnostic.
             if not ctx.last_goal or ctx.command_time>=3 then
@@ -609,8 +640,26 @@ function AI.dispatch(ctx,dt)
             if ctx.phase_time>50 then return false,"Diagnostic arrival timed out" end
             return false
         end
-        if d<=5 and Location.together(ctx.owner,ctx.ped,p,pos(ctx.ped)) and not vehicle_of(ctx.ped) and not vehicle_of(ctx.owner) then
-            if not follow(ctx.ped,ctx.owner,false) then return false,"Follow task unavailable" end
+        local v=vehicle_of(ctx.owner)
+        local gv=vehicle_of(ctx.ped)
+        if v and gv==v then
+            local ready,reason=equipment_ready(ctx)
+            if not ready then return false,reason end
+            if not ctx.allied then return false,"Bodyguard alliance unavailable" end
+            Protection.poll(ctx,0)
+            state(ctx,"passenger","Riding with you")
+            trace("arrival ready in customer vehicle; next step bank payment")
+            tracing=false
+            return true
+        end
+        if d<=5 and Location.together(ctx.owner,ctx.ped,p,pos(ctx.ped)) and not gv and not v then
+            if ctx.command_time>=3 or not ctx.last_goal then
+                if not follow(ctx.ped,ctx.owner,false) then return false,"Follow task unavailable" end
+                ctx.command_time=0; ctx.last_goal=p
+            end
+            local ready,reason=equipment_ready(ctx)
+            if not ready then return false,reason end
+            if not ctx.allied then return false,"Bodyguard alliance unavailable" end
             Protection.poll(ctx,0)
             state(ctx,"follow","Protection active")
             trace("arrival ready; next step bank payment")
@@ -618,7 +667,6 @@ function AI.dispatch(ctx,dt)
             return true
         end
         -- If the customer is in a stationary vehicle, try boarding a free seat.
-        local v=vehicle_of(ctx.owner)
         if v and d<=10 and (speed(v) or math.huge)<1 then
             if ctx.command_time>=2 then
                 ctx.command_time=0
@@ -629,12 +677,6 @@ function AI.dispatch(ctx,dt)
                         break
                     end
                 end
-            end
-            if vehicle_of(ctx.ped)==v then
-                state(ctx,"passenger","Riding with you")
-                trace("arrival ready in customer vehicle; next step bank payment")
-                tracing=false
-                return true
             end
         elseif ctx.command_time>=3 or not ctx.last_goal then
             ctx.command_time=0; ctx.last_goal=p; follow(ctx.ped,ctx.owner,true)
@@ -660,8 +702,19 @@ local function next_task(ctx,name,status,fn,interval)
 end
 function AI.set_mode(ctx,mode)
     if mode~="follow" and mode~="hold" then return end
+    if ctx.mode==mode or not alive(ctx.ped) then return end
     ctx.mode=mode
-    if mode=="hold" then leave_party(ctx) else ctx.allied=sync_group(ctx,true) end
+    ctx.last_target=nil
+    ctx.protection=nil
+    ctx.lost_time=0
+    if mode=="hold" then
+        leave_party(ctx)
+        ctx.hold_point=not vehicle_of(ctx.ped) and pos(ctx.ped) or nil
+    else
+        ctx.hold_point=nil
+        ctx.allied=sync_group(ctx,true)
+    end
+    if not vehicle_of(ctx.ped) then NPC.clear_tasks(ctx.ped,false) end
     ctx.command_time=999
 end
 
@@ -670,18 +723,25 @@ function AI.tick(ctx,dt)
     if not alive(ctx.ped) then return "Bodyguard lost" end
     if not alive(ctx.owner) then return "Customer unavailable" end
     maintain_alliance(ctx,dt)
-    if ctx.hostileRelation then return "Bodyguard alliance lost" end
+    if ctx.hostileRelation or (ctx.allianceFailures or 0)>=2 then return "Bodyguard alliance lost" end
     update_equipment(ctx,dt)
     ctx.command_time=ctx.command_time+dt
     ctx.scan_timer=ctx.scan_timer+dt
+    local p,g=pos(ctx.owner),pos(ctx.ped)
+    if not p or not g then return "Bodyguard unavailable" end
+    if ctx.last_target and (not alive(ctx.last_target) or not Protection.within(ctx,ctx.last_target)
+        or (ctx.mode=="hold" and ctx.hold_point and distance(g,ctx.hold_point)>18)) then
+        Protection.forget(ctx,ctx.last_target)
+        NPC.clear_tasks(ctx.ped,false)
+        ctx.last_target=nil
+        ctx.command_time=999
+    end
     if not Protection.poll(ctx,dt) then return end
     local elapsed=ctx.scan_timer
     ctx.scan_timer=0
     read_armour(ctx)
-    local p,g=pos(ctx.owner),pos(ctx.ped)
-    if not p or not g then return "Bodyguard unavailable" end
     local d=distance(p,g)
-    if d>180 then
+    if ctx.mode~="hold" and d>180 then
         ctx.lost_time=(ctx.lost_time or 0)+elapsed
         if ctx.lost_time>15 then return "Bodyguard could not keep up" end
     else ctx.lost_time=0 end
@@ -690,7 +750,7 @@ function AI.tick(ctx,dt)
     local gv=vehicle_of(ctx.ped)
     -- Never eject an NPC from a moving vehicle or take an occupied driver seat.
     if gv then
-        if gv==v then
+        if gv==v and ctx.mode~="hold" then
             ctx.ai="passenger"; ctx.ai_status="Riding with you"
             return
         end
@@ -703,8 +763,20 @@ function AI.tick(ctx,dt)
     end
 
     -- Injured guards retreat from confirmed threats and do not become invincible.
+    if ctx.mode=="hold" then
+        ctx.hold_point=ctx.hold_point or g
+        if distance(g,ctx.hold_point)>14 then
+            if ctx.last_target then NPC.clear_tasks(ctx.ped,false); ctx.last_target=nil; ctx.command_time=999 end
+            next_task(ctx,"return_post","Returning to post",function()
+                local q=ctx.hold_point
+                return call("TASK::TASK_GO_TO_COORD_ANY_MEANS","h,v3,f32,h,b,u32,f32->",
+                    ctx.ped,q.x,q.y,q.z,2.0,ZERO_HANDLE,false,0,1.5)
+            end,4)
+            return
+        end
+    end
     local h=health_ratio(ctx.ped)
-    local t,rank=Protection.pick(Protection.scan(ctx),p,ctx.last_target)
+    local t,rank=Protection.pick(Protection.scan(ctx),g,ctx.last_target)
     if t and not ctx.last_target and member(ctx.ped,ctx.party) then
         -- The group follow task can override defense. Keep the ally faction and buddy link.
         call("PED::REMOVE_PED_FROM_GROUP","h->",ctx.ped)
@@ -726,6 +798,7 @@ function AI.tick(ctx,dt)
         local changed=t~=ctx.last_target
         ctx.last_target=t
         if changed then
+            if ctx.ai=="protect" or ctx.ai=="retreat" then NPC.clear_tasks(ctx.ped,false) end
             ctx.command_time=999
             vise.log("Vice Services bodyguard: defending "..(rank==2 and "self" or "customer"))
         end
@@ -736,9 +809,17 @@ function AI.tick(ctx,dt)
     end
     ctx.last_target=nil
     if ctx.mode=="hold" then
-        next_task(ctx,"hold","Holding position",function()
-            return call("TASK::TASK_STAND_STILL","h,i32->",ctx.ped,5000)
-        end,4)
+        if distance(g,ctx.hold_point)>2.5 then
+            next_task(ctx,"return_post","Returning to post",function()
+                local q=ctx.hold_point
+                return call("TASK::TASK_GO_TO_COORD_ANY_MEANS","h,v3,f32,h,b,u32,f32->",
+                    ctx.ped,q.x,q.y,q.z,1.8,ZERO_HANDLE,false,0,1.5)
+            end,4)
+        else
+            next_task(ctx,"hold","Holding position",function()
+                return call("TASK::TASK_STAND_STILL","h,i32->",ctx.ped,5000)
+            end,4)
+        end
     elseif v and d<15 and (speed(v) or math.huge)<1 then
         local seat=nil
         for i=0,5 do

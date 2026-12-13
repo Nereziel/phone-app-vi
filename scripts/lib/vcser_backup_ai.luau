@@ -61,15 +61,18 @@ local function make_posts(center,radius,count)
     for i=1,count do
         local a=start+(i-1)*math.pi*2/count
         local found=nil
-        for j=0,5 do
-            local q=nav_point(center,a+(j-2.5)*0.12,radius*0.48,7)
-            if q and distance(q,center)<radius-5 and Location.at(q)==0 then
-                local clear=true
-                for _,p in ipairs(posts) do
-                    if distance(q,p)<8 then clear=false; break end
+        for _,ring in ipairs({0.48,0.30,0.65}) do
+            for j=0,5 do
+                local q=nav_point(center,a+(j-2.5)*0.20,radius*ring,7)
+                if q and distance(q,center)<radius-5 and Location.at(q)==0 then
+                    local clear=true
+                    for _,p in ipairs(posts) do
+                        if distance(q,p)<8 then clear=false; break end
+                    end
+                    if clear then found=q; break end
                 end
-                if clear then found=q; break end
             end
+            if found then break end
         end
         if not found then return nil end
         table.insert(posts,found)
@@ -82,7 +85,10 @@ local function walk(ped,point,speed)
         ped,point.x,point.y,point.z,speed or 1.4,ZERO,false,0,2.0)
 end
 local function stop_task(member)
-    if alive(member.ped) then NPC.clear_tasks(member.ped,true) end
+    if alive(member.ped) then
+        local onFoot=read("PED::IS_PED_IN_ANY_VEHICLE","h,b,b,b->b",member.ped,false,false,false)==false
+        NPC.clear_tasks(member.ped,onFoot)
+    end
     member.target=nil
     member.task=nil
     member.command=99
@@ -127,22 +133,35 @@ function Backup.begin(ctx,config)
     ctx.models=select_models()
     if #ctx.models==0 then ctx.failure="No backup models available"; return end
     ctx.armed=config.armed~=false
+    ctx.proactive=config.proactive_defense~=false
+    ctx.defend_wanted_police=config.defend_wanted_police~=false
     marker(ctx)
 end
 
 local function spawn_next(ctx)
     local index=ctx.next_member
     local post=ctx.posts[index]
-    local out=buffer.create(16)
-    local found=read("PED::GET_CLOSEST_PED","v3,f32,b,b,buf,b,b,b,b->b",
-        post.x,post.y,post.z,3.0,true,true,out,false,false,false,false)
-    if found==nil or (found==true and exists(buffer.readstring(out,0,16))) then
-        ctx.failure="Patrol spawn position occupied or unavailable"; return
+    local q=nil
+    for i=0,6 do
+        local v=if i==0 then post else nav_point(post,i*math.pi/3,6,3)
+        if inside(ctx,v,5) and Location.at(v)==0 then
+            local out=buffer.create(16)
+            local found=read("PED::GET_CLOSEST_PED","v3,f32,b,b,buf,b,b,b,b->b",
+                v.x,v.y,v.z,3.0,true,true,out,false,false,false,false)
+            if found==false then q=v; break end
+        end
     end
+    if not q then
+        ctx.spawnRetries=(ctx.spawnRetries or 0)+1
+        ctx.spawnDelay=1
+        if ctx.spawnRetries>=5 then ctx.failure="Patrol spawn positions occupied or unavailable" end
+        return
+    end
+    ctx.spawnRetries=0
     local model=ctx.models[(index-1)%#ctx.models+1]
     ctx.pending=true
-    ctx.cast:spawn_async({model=model,x=post.x,y=post.y,z=post.z,heading=0,
-        snap_ground=true,behavior="none",block_non_temp_events=true,
+    ctx.cast:spawn_async({model=model,x=q.x,y=q.y,z=q.z,heading=0,
+        snap_ground=false,behavior="none",block_non_temp_events=true,
         tag="vice_backup",search_radius=3,timeout_ms=15000},function(ped,err)
         ctx.pending=false
         ctx.spawn_result={ped=ped,error=err,index=index}
@@ -150,7 +169,8 @@ local function spawn_next(ctx)
 end
 local function setup_member(ctx,result)
     local ped=result.ped
-    if not alive(ped) or ped==ctx.owner then return false end
+    if not alive(ped) or ped==ctx.owner or (ctx.is_friendly and ctx.is_friendly(ped))
+        or not inside(ctx,pos(ped),0) or Location.of(ped)~=0 then return false end
     for _,member in ipairs(ctx.members) do
         if member.ped==ped then return false end
     end
@@ -199,18 +219,21 @@ function Backup.dispatch(ctx,dt)
         if ctx.gear_wait>6 then return false,"Team equipment unavailable" end
         return false
     end
-    if not ctx.pending then spawn_next(ctx) end
+    ctx.spawnDelay=math.max(0,(ctx.spawnDelay or 0)-dt)
+    if not ctx.pending and ctx.spawnDelay==0 then spawn_next(ctx) end
     return false
 end
 
 local function set_task(m,name,interval,fn)
     if m.task==name and m.command<interval then return true end
-    if not fn() then m.task=nil; m.command=0; return false end
+    if m.retryAt and m.command<m.retryAt then return false end
+    if not fn() then m.task=nil; m.command=0; m.retryAt=0.8; return false end
+    m.retryAt=nil
     m.task=name; m.command=0; return true
 end
 local function patrol(ctx,m,p,dt)
     if m.target then stop_task(m) end
-    if not inside(ctx,p,5) then
+    if not inside(ctx,p,5) or Location.of(m.ped)~=0 then
         if m.task~="return" then stop_task(m) end
         set_task(m,"return",2,function() return walk(m.ped,m.post,2.5) end)
         return "return"
@@ -226,7 +249,7 @@ local function patrol(ctx,m,p,dt)
         end
         local a=math.random()*math.pi*2
         local goal=nav_point(m.post,a,math.min(8,ctx.radius*0.15),5)
-        m.goal=inside(ctx,goal,6) and goal or m.post
+        m.goal=inside(ctx,goal,6) and Location.at(goal)==0 and goal or m.post
         m.patrol_wait=0
         m.goal_age=0
         m.task=nil
@@ -236,8 +259,8 @@ local function patrol(ctx,m,p,dt)
 end
 function Backup.tick(ctx,dt)
     ctx.cast:tick(dt)
-    ctx.proactive=true
-    local customerInside=inside(ctx,pos(ctx.owner),0)
+    if ctx.proactive==nil then ctx.proactive=true end
+    local customerInside=inside(ctx,pos(ctx.owner),0) and Location.of(ctx.owner)==0
     if not customerInside and ctx.protection then
         -- Drop customer threats immediately. Team self-defense stays active.
         for ped,foe in pairs(ctx.protection.foes) do
@@ -254,17 +277,20 @@ function Backup.tick(ctx,dt)
             living=living+1
             local link=ctx.alliances and ctx.alliances[m.ped]
             if refresh and link then
-                Protection.align(link)
-                if link.hostileRelation then return "Patrol alliance lost" end
+                local matched=Protection.align(link)
+                link.failures=matched and 0 or (link.failures or 0)+1
+                if link.hostileRelation or link.failures>=2 then return "Patrol alliance lost" end
             end
             m.command=m.command+dt
             local p=pos(m.ped)
             -- Enforce the fixed boundary every tick, not only on a threat scan.
-            if m.target and (not inside(ctx,p,3) or not alive(m.target) or not inside(ctx,pos(m.target),0)
-                or (not customerInside and not ctx.protection.foes[m.target])) then
+            if m.target and (not inside(ctx,p,3) or Location.of(m.ped)~=0
+                or not alive(m.target) or not Protection.within(ctx,m.target)
+                or (not customerInside and (not ctx.protection or not ctx.protection.foes[m.target]))) then
+                if not Protection.within(ctx,m.target) then Protection.forget(ctx,m.target) end
                 stop_task(m)
             end
-            if not inside(ctx,p,0) then
+            if not inside(ctx,p,0) or Location.of(m.ped)~=0 then
                 if m.task~="return" then stop_task(m) end
                 set_task(m,"return",2,function() return walk(m.ped,m.post,2.5) end)
             end
@@ -281,11 +307,28 @@ function Backup.tick(ctx,dt)
         if alive(m.ped) then
             local p=pos(m.ped)
             local target
-            if inside(ctx,p,5) then
+            local hp=read("ENTITY::GET_ENTITY_HEALTH","h->i32",m.ped)
+            local maxHp=read("ENTITY::GET_ENTITY_MAX_HEALTH","h,b->i32",m.ped,false)
+            local injured=type(hp)=="number" and type(maxHp)=="number" and maxHp>0 and hp/maxHp<0.25
+            if not injured and inside(ctx,p,5) and Location.of(m.ped)==0 then
                 target=Protection.pick(enemies,p,m.target,assignments)
             end
-            if target then
-                if target~=m.target then m.task=nil end
+            if injured and #enemies>0 then
+                if m.target or m.task=="defend" then stop_task(m) end
+                m.goal=nil
+                if distance(p,m.post)>3 then
+                    set_task(m,"retreat",4,function() return walk(m.ped,m.post,2.0) end)
+                else
+                    set_task(m,"retreat_wait",4,function()
+                        return call("TASK::TASK_STAND_STILL","h,i32->",m.ped,5000)
+                    end)
+                end
+                returning=returning+1
+            elseif target then
+                if target~=m.target then
+                    if m.target then stop_task(m) end
+                    m.task=nil
+                end
                 if set_task(m,"defend",1.2,function() return Protection.engage(ctx,m.ped,target) end) then
                     m.target=target
                     assignments[target]=(assignments[target] or 0)+1
@@ -311,7 +354,7 @@ function Backup.relocate(ctx)
     ctx.center=center; ctx.posts=posts
     ctx.protection=nil
     for _,m in ipairs(ctx.members) do
-        m.post=posts[m.index]; m.goal=nil; m.patrol_wait=0
+        m.post=posts[m.index]; m.goal=nil; m.patrol_wait=0; m.goal_age=0; m.retryAt=nil
         stop_task(m)
     end
     marker(ctx)
@@ -328,7 +371,7 @@ function Backup.stop(ctx)
     if ctx.cast then
         for _,ped in ipairs(ctx.cast:peds()) do
             if alive(ped) then
-                NPC.clear_tasks(ped,true)
+                NPC.clear_tasks(ped,false)
                 call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS","h,b->",ped,false)
                 local link=ctx.alliances and ctx.alliances[ped]
                 if link then Protection.restore(link) end

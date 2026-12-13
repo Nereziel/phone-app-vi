@@ -21,6 +21,8 @@ local CONFIG = {
     price = 500,
     duration = 600, -- seconds of active script time
     armed = true, -- keep suitable personal weapons or request standard loadout
+    proactive_defense = true, -- react to hostile relationships before damage
+    defend_wanted_police = true, -- false: neutral police require confirmed attack evidence
     armour_chance = 0.6, -- chance to supplement existing supported armour zones
     bodyguard_vehicle_arrival = true, -- false: pedestrian arrival only
     bodyguard_trace = true, -- temporary dispatch diagnostics in vise.log
@@ -136,7 +138,8 @@ end
 local function finish(ctx, message)
     if not ctx or orders[ctx.service.id] ~= ctx then return end
     orders[ctx.service.id] = nil
-    Markers.clear(ctx)
+    local clean, markerErr=pcall(Markers.clear,ctx)
+    if not clean then vise.log("Vice Services marker cleanup: "..tostring(markerErr)) end
     local ok, err = pcall(ctx.service.stop, ctx)
     if not ok then vise.log("Vice Services cleanup: " .. tostring(err)) end
     if focus_id == ctx.service.id then page = "home"; focus_id = nil end
@@ -155,6 +158,10 @@ end
 
 local function request(service, transport)
     if orders[service.id] then notice("Service already ordered"); return end
+    -- Keep native spawn queues and before/after snapshots from overlapping.
+    for _,other in pairs(orders) do
+        if other.state=="dispatch" then notice("Wait for the current dispatch"); return end
+    end
     local owner = player()
     if not owner then notice("Service unavailable"); return end
     if not (service.id=="bodyguard" and CONFIG.bodyguard_diagnostic) then
@@ -424,7 +431,10 @@ vise.on_tick(function(dt)
             local ctx = orders[service.id]
             local show = if service.id=="medical" then CONFIG.show_medical_blips
                 elseif service.id=="chauffeur" then CONFIG.show_chauffeur_blip else CONFIG.show_guard_blips
-            if ctx and show then Markers.sync(ctx,dt,alive,exists) end
+            if ctx and show then
+                local ok,err=pcall(Markers.sync,ctx,dt,alive,exists)
+                if not ok then vise.log("Vice Services markers: "..tostring(err)); ctx.markerTimer=5 end
+            end
         end
         WorldNav.tick()
         refresh = refresh - dt

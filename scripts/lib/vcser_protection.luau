@@ -1,5 +1,6 @@
 -- Shared defensive policy. Each order owns its evidence and its patrol boundary.
 local NPC = require("npc_director")
+local Location = require("vcser_location")
 local Protection = {}
 local function read(name,sig,...)
     local ok,a,b,c=pcall(vise.native.call,name,sig,...)
@@ -7,19 +8,56 @@ local function read(name,sig,...)
 end
 local zero=string.rep("\0",16)
 local function handle(h)
-    return type(h)=="string" and #h==16 and h~=zero and vise.native.handle_valid(h)
+    if type(h)~="string" or #h~=16 or h==zero or not vise.native.handle_valid(h) then return false end
+    local b=buffer.fromstring(h)
+    for i=0,12,4 do if buffer.readu32(b,i)==0xFFFFFFFF then return false end end
+    return true
 end
 local function live(h)
     return handle(h) and read("ENTITY::DOES_ENTITY_EXIST","h->b",h)==true
         and read("PED::IS_PED_DEAD_OR_DYING","h,b->b",h,true)==false
 end
 local function pos(h)
+    if not handle(h) then return nil end
     local x,y,z=read("ENTITY::GET_ENTITY_COORDS","h,b->v3",h,true)
-    if type(x)=="number" and type(y)=="number" and type(z)=="number" then return {x=x,y=y,z=z} end
+    local function finite(n) return type(n)=="number" and n==n and math.abs(n)<1000000 end
+    if finite(x) and finite(y) and finite(z) then return {x=x,y=y,z=z} end
 end
 local function dist(a,b)
     if not a or not b then return math.huge end
     return math.sqrt((a.x-b.x)^2+(a.y-b.y)^2+(a.z-b.z)^2)
+end
+-- Fixed posts are independent of the customer's current position.
+local function boundary(ctx)
+    if ctx.center then return ctx.center,ctx.radius end
+    if ctx.mode=="hold" then return ctx.hold_point or pos(ctx.ped),18 end
+    return nil,30
+end
+local function within(ctx,h)
+    local p=pos(h)
+    if not p then return false end
+    local center,radius=boundary(ctx)
+    local id=Location.of(h)
+    if id==nil then return false end
+    if ctx.center then return id==0 and dist(p,center)<=radius end
+    if center then return id==Location.of(ctx.ped) and dist(p,center)<=radius end
+    return (id==Location.of(ctx.owner) and dist(p,pos(ctx.owner))<=radius)
+        or (ctx.ped and id==Location.of(ctx.ped) and dist(p,pos(ctx.ped))<=radius)
+end
+Protection.within=within
+function Protection.forget(ctx,h)
+    if ctx.protection and ctx.protection.foes then ctx.protection.foes[h]=nil end
+end
+local function victim_allowed(ctx,v,p)
+    if not p then return false end
+    local center,radius=boundary(ctx)
+    if center and dist(p,center)>radius then return false end
+    if ctx.center then return Location.of(v)==0 end
+    if ctx.mode=="hold" and v==ctx.owner then
+        local id=Location.of(ctx.ped)
+        return id~=nil and id==Location.of(v)
+    end
+    return true
 end
 local function eligible(ctx,h)
     if h==ctx.owner or h==ctx.ped or not live(h) then return false end
@@ -27,8 +65,7 @@ local function eligible(ctx,h)
     for _,m in ipairs(ctx.members or {}) do if h==m.ped then return false end end
     if read("PED::IS_PED_A_PLAYER","h->b",h)~=false then return false end
     if handle(ctx.party) and read("PED::IS_PED_GROUP_MEMBER","h,h,b->b",h,ctx.party,false) then return false end
-    local center=ctx.center or pos(ctx.owner)
-    return dist(pos(h),center)<=(ctx.radius or 30)
+    return within(ctx,h)
 end
 
 -- Poll short-lived signals faster than the area scan. Do not clear the game's
@@ -46,6 +83,7 @@ function Protection.poll(ctx,dt)
     local urgent=false
     local function sample(v)
         local old=s.victims[v] or {}
+        if not live(v) then s.victims[v]=nil; return end
         local hp=read("ENTITY::GET_ENTITY_HEALTH","h->i32",v)
         local flag=read("ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ANY_PED","h->b",v)==true
         local melee=read("PED::GET_MELEE_TARGET_FOR_PED","h->h",v)
@@ -70,14 +108,15 @@ function Protection.poll(ctx,dt)
         s.nextArea=s.now+0.45
         return true
     end
-    return ctx.proactive==true
+    return ctx.proactive==true or next(s.foes)~=nil
 end
 
 function Protection.scan(ctx)
     local s=ctx.protection
+    if not s then return {} end
     local candidates,victims={},{}
     local ownerPos=pos(ctx.owner)
-    local wanted=ctx.proactive and read("PLAYER::GET_PLAYER_WANTED_LEVEL","h->i32",ctx.owner)
+    local wanted=ctx.proactive and ctx.defend_wanted_police~=false and read("PLAYER::GET_PLAYER_WANTED_LEVEL","h->i32",ctx.owner)
     local function add(h)
         if handle(h) then candidates[h]=true end
     end
@@ -90,7 +129,7 @@ function Protection.scan(ctx)
     end
     for victim,info in pairs(s.victims) do
         local p=victim==ctx.owner and ownerPos or pos(victim)
-        if p and (not ctx.center or dist(p,ctx.center)<=ctx.radius) then
+        if victim_allowed(ctx,victim,p) then
             victims[victim]=info
             add(info.melee)
             add(info.source)
@@ -107,6 +146,8 @@ function Protection.scan(ctx)
             end
         end
     end
+    if s.wide then s.area=candidates
+    elseif s.area then for h in pairs(s.area) do add(h) end end
     for h in pairs(s.foes) do add(h) end
     local result={}
     local identified=false
@@ -131,7 +172,7 @@ function Protection.scan(ctx)
             if not best and ctx.proactive and victims[ctx.owner] and
                 not (old and old.rank<=2 and old.expires>s.now) then
                 local d=dist(ownerPos,pos(h))
-                local relation=read("PED::GET_RELATIONSHIP_BETWEEN_PEDS","h,h->i32",h,ctx.owner)
+                local relation=read("PED::GET_RELATIONSHIP_BETWEEN_PEDS","h,h->u32",h,ctx.owner)
                 if type(wanted)=="number" and wanted>0 and d<=22
                     and read("PED::_IS_PED_A_COP","h->b",h)==true then
                     best,reason,victim=3,"pursuit",ctx.owner
@@ -166,13 +207,13 @@ function Protection.pick(enemies,p,previous,assigned)
     for _,e in ipairs(enemies) do
         local count=assigned and assigned[e.ped] or 0
         local cost=e.rank*1000+count*200+dist(p,e.position)-(previous==e.ped and 5 or 0)+(e.stale and 50 or 0)
-        if cost<score then score=cost;target=e end
+        if cost<score or (cost==score and target and e.ped<target.ped) then score=cost;target=e end
     end
     if target then return target.ped,target.rank end
 end
 
 function Protection.engage(ctx,ped,h)
-    if not eligible(ctx,h) then return false end
+    if not live(ped) or not eligible(ctx,h) then return false end
     if read("PED::IS_PED_IN_COMBAT","h,h->b",ped,h)==true then return true end
     local registered=pcall(vise.native.call,"PED::REGISTER_TARGET","h,h,b->",ped,h,true)
     local accepted=NPC.set_combat_target(ped,h,{combat_flags=0,threat_response=0})
@@ -200,33 +241,36 @@ function Protection.align(ctx)
     ctx.original_group=ctx.original_group or current
     ctx.original_home=ctx.original_home or home
     -- VISE name for 0x0E8BD0B87E6522A1 (ViceHook _SET_PED_LAW_BEHAVIOUR).
-    call("LAW::_SET_MISSION_ENTITY_BEHAVIOUR","h,i32->",ped,0)
+    if not ctx.lawConfigured then ctx.lawConfigured=call("LAW::_SET_MISSION_ENTITY_BEHAVIOUR","h,i32->",ped,0) end
     local ally=vise.joaat("rel_player_ally")%4294967296
     local desired=ctx.usePlayerSide and side or ally
     if home~=desired then call("PED::SET_PED_RELATIONSHIP_GROUP_DEFAULT_HASH","h,u32->",ped,desired) end
     if current~=desired then call("PED::SET_PED_RELATIONSHIP_GROUP_HASH","h,u32->",ped,desired) end
-    local relation=read("PED::GET_RELATIONSHIP_BETWEEN_PEDS","h,h->i32",ped,ctx.owner)
+    local relation=read("PED::GET_RELATIONSHIP_BETWEEN_PEDS","h,h->u32",ped,ctx.owner)
     if desired~=side and (group(ped)~=desired or group(ped,true)~=desired
         or type(relation)~="number" or relation>2 or relation<0) then
         ctx.usePlayerSide=true
         desired=side
         call("PED::SET_PED_RELATIONSHIP_GROUP_DEFAULT_HASH","h,u32->",ped,side)
         call("PED::SET_PED_RELATIONSHIP_GROUP_HASH","h,u32->",ped,side)
-        relation=read("PED::GET_RELATIONSHIP_BETWEEN_PEDS","h,h->i32",ped,ctx.owner)
+        relation=read("PED::GET_RELATIONSHIP_BETWEEN_PEDS","h,h->u32",ped,ctx.owner)
     end
     if not ctx.pairBlock then
         ctx.pairBlock=call("PED::_SET_BLOCK_EVENTS_FOR_BUDDY_PEDS","h,h,b,b->",ctx.owner,ped,true,false)
     end
 
     if ctx.shield and ctx.shield~=side then
-        call("ENTITY::SET_ENTITY_CAN_BE_DAMAGED_BY_RELATIONSHIP_GROUP","h,b,u32->",ped,true,ctx.shield)
+        if not call("ENTITY::SET_ENTITY_CAN_BE_DAMAGED_BY_RELATIONSHIP_GROUP","h,b,u32->",ped,true,ctx.shield) then
+            return false,side,desired,relation
+        end
+        ctx.shield=nil
     end
-    if call("ENTITY::SET_ENTITY_CAN_BE_DAMAGED_BY_RELATIONSHIP_GROUP","h,b,u32->",ped,false,side) then
+    if ctx.shield~=side and call("ENTITY::SET_ENTITY_CAN_BE_DAMAGED_BY_RELATIONSHIP_GROUP","h,b,u32->",ped,false,side) then
         ctx.shield=side
     end
     ctx.hostileRelation=type(relation)=="number" and relation>=4
     local matched=group(ped)==desired and group(ped,true)==desired
-        and not ctx.hostileRelation
+        and type(relation)=="number" and relation>=0 and relation<=2
     return matched,side,desired,relation
 end
 

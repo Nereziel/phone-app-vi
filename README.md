@@ -32,7 +32,7 @@ Settings in scripts/vice_services.luau include chauffeur_price, chauffeur_durati
 
 Bodyguard and Backup share vcser_protection.luau. Both poll for damage and melee targets about every 150 ms, sample nearby NPCs every 450 ms and remember confirmed attackers for three seconds. The scanner checks the attacker against the customer and service members. Aiming at a bystander alone does not count. Customer threats take priority. Patrol members split equally urgent targets inside their zone. They use ally settings without joining the follow group.
 
-Both services check the customer's immediate area every 150 ms. They can intervene before damage for relationship 4 within 8 m, relationship 5 within 18 m, or police within 22 m while wanted. These are maximum distances for sampled NPCs. Direct attacks take priority. Backup protects the customer only while both customer and target are inside the patrol zone. Members keep patrolling and defending themselves when the customer leaves.
+Both services check the customer's immediate area about every 150 ms and cache the last wide candidate set. The proactive relationship policy can be disabled with `CONFIG.proactive_defense = false`; `CONFIG.defend_wanted_police = false` disables the wanted-level-only rule, while confirmed attacks still count. They can intervene before damage for relationship 4 within 8 m, relationship 5 within 18 m, or police within 22 m while wanted. These are maximum distances for sampled NPCs. Direct attacks take priority. Backup protects the customer only while both customer and target are inside the patrol zone. Members keep patrolling and defending themselves when the customer leaves.
 
 The design draws on [Kerosene](https://github.com/ACDevkit/Kerosene/blob/HEAD/src/bodyguards.cpp) for threat memory and assignments and [WorldSmith](https://git.gtahub.st/WorldSmith/WorldSmithTrainerVI/src/branch/main/core/src/people.rs) for melee checks and target registration. Nearby probes are bounded. Check vise.log for "Vice protection v6 loaded". Task acceptance only confirms the script call. Verify the NPC response in game.
 
@@ -62,6 +62,14 @@ Each order randomly starts from a curated roster of eight private-security and s
 - A 60% chance of one-time armour supplementation uses 35–75% of each supported zone's reported capacity, never reducing existing armour. No armour is added if the model reports no usable capacity. Armour is not replenished in combat.
 - Individual weapon grants are not randomized yet: the supplied weapon keys identify items, not the asynchronous grant protocol or weapon collections. Different native model equipment may produce different weapons.
 - Appearance, weapon and current armour value are shown on the order page. Unknown equipment is reported as unconfirmed.
+
+## Protection behavior and reliability
+
+- **Wait here** records the guard's current post (or the position where the guard can safely leave a vehicle). The guard defends locally and returns to the post after combat; leaving the area does not automatically end a held order. **Follow me** clears the post and resumes escort.
+- Armed bodyguard orders wait for confirmed weapon ownership before activation and bank debit. Failed equipment or alliance checks terminate the order without initiating a charge. An already boarded guard can activate even if the customer's vehicle starts moving.
+- NPC spawn points are checked against nearby pedestrians, outdoor/interior status and navigable coordinates. Backup probes multiple rings and alternate spawn positions, and retries occupied positions before failing.
+- Backup clears changed or out-of-zone combat assignments, returns members from interiors, and withdraws critically injured members toward their posts. It does not follow the customer outside its zone. No automatic healing, replacement or invulnerability to enemy damage.
+- New dispatches are serialized to reduce native create-queue contention; active services still run concurrently. Faction settings are read back; repeated alignment failures stop the affected service. Law behavior is set once per member; restoration of all engine-side flags is not verified.
 
 ## Backup - area security
 
