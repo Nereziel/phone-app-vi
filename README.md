@@ -32,7 +32,7 @@ Settings in scripts/vice_services.luau include chauffeur_price, chauffeur_durati
 
 Bodyguard and Backup share vcser_protection.luau. Both poll for damage and melee targets about every 150 ms, sample nearby NPCs every 450 ms and remember confirmed attackers for three seconds. The scanner checks the attacker against the customer and service members. Aiming at a bystander alone does not count. Customer threats take priority. Patrol members split equally urgent targets inside their zone. They use ally settings without joining the follow group.
 
-The bodyguard also checks the immediate area every 150 ms. On foot, the escort can intervene before damage for relationship 4 within 8 m, relationship 5 within 18 m, or police within 22 m while wanted. These are maximum distances for sampled NPCs. Direct attacks take priority. Backup keeps its defensive zone policy.
+Both services check the customer's immediate area every 150 ms. They can intervene before damage for relationship 4 within 8 m, relationship 5 within 18 m, or police within 22 m while wanted. These are maximum distances for sampled NPCs. Direct attacks take priority. Backup protects the customer only while both customer and target are inside the patrol zone. Members keep patrolling and defending themselves when the customer leaves.
 
 The design draws on [Kerosene](https://github.com/ACDevkit/Kerosene/blob/HEAD/src/bodyguards.cpp) for threat memory and assignments and [WorldSmith](https://git.gtahub.st/WorldSmith/WorldSmithTrainerVI/src/branch/main/core/src/people.rs) for melee checks and target registration. Nearby probes are bounded. Check vise.log for "Vice protection v6 loaded". Task acceptance only confirms the script call. Verify the NPC response in game.
 

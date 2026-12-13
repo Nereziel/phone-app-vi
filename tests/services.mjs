@@ -74,6 +74,7 @@ local sample=0
 local hpNow,source,inFight=100,nil,true
 local incoming=false
 local wanted,cop,attitude,busy=0,false,3,false
+local ownerOutside,edge=false,false
 local hitFlag,melee,registered,outside=false,nil,nil,false
 local otherAttacker=string.rep("r",16)
 local second=string.rep("s",16)
@@ -83,6 +84,10 @@ mods.npc_director.set_combat_target=function(p,t)assert(p==guard and t==attacker
 mods.npc_director.give_loadout=function()return true end
 cast.cleanup=function()end
 vise.native.call=function(n,s,a,b,x,y,z,out1,out2,...)
+    if n=="ENTITY::GET_ENTITY_COORDS" and edge then
+        if a==owner then return ownerOutside and 141 or 138,200,30 end
+        if a==attacker then return outside and 141 or 139,200,30 end
+    end
     if n=="PLAYER::GET_PLAYER_WANTED_LEVEL" then return wanted end
     if n=="PED::_IS_PED_A_COP" then return cop and a==attacker end
     if n=="PED::GET_RELATIONSHIP_BETWEEN_PEDS" and a==attacker and b==owner then return attitude end
@@ -194,6 +199,21 @@ sent={};melee=attacker;source=nil;hitFlag=false;backup.tick(zone,.5)
 assert(not next(sent),"player melee selection alone is not proof")
 incoming=true;backup.tick(zone,.5)
 assert(sent[squad]==attacker,"incoming melee before damage")
+incoming=false;melee=nil;candidates={};backup.tick(zone,4)
+edge=true;sent={};sample=0;candidates={attacker};cop=true;wanted=2
+backup.tick(zone,.16)
+assert(sent[squad]==attacker and sent[second]==attacker,"police inside patrol boundary")
+sent={};backup.tick(zone,1.3);assert(sent[squad]==attacker,"retry stalled patrol task")
+outside=true;sent={};backup.tick(zone,.02)
+assert(not zone.members[1].target and not zone.members[2].target,"stop at zone edge immediately")
+sample=0;backup.tick(zone,.16);assert(not next(sent),"no police pursuit outside")
+outside=false;wanted=0;sample=0;backup.tick(zone,.16);assert(not next(sent),"neutral police")
+cop=false;attitude=4;sample=0;backup.tick(zone,.16);assert(sent[squad]==attacker,"unfriendly in zone")
+ownerOutside=true;sent={};backup.tick(zone,.02)
+assert(not zone.members[1].target,"customer left zone")
+sample=0;attitude=5;backup.tick(zone,.16);assert(not next(sent),"no proactive orders for absent customer")
+ownerOutside=false;sample=0;backup.tick(zone,.16);assert(sent[second]==attacker,"hostile on return")
+attitude=3;edge=false
 vise.native.call=call
 local m=mods.vcser_markers
 local team={members={{ped=guard},{ped=owner}}}

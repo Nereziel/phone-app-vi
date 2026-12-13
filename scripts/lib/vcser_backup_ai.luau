@@ -236,6 +236,14 @@ local function patrol(ctx,m,p,dt)
 end
 function Backup.tick(ctx,dt)
     ctx.cast:tick(dt)
+    ctx.proactive=true
+    local customerInside=inside(ctx,pos(ctx.owner),0)
+    if not customerInside and ctx.protection then
+        -- Drop customer threats immediately. Team self-defense stays active.
+        for ped,foe in pairs(ctx.protection.foes) do
+            if foe.victim==ctx.owner then ctx.protection.foes[ped]=nil end
+        end
+    end
     ctx.scan_timer=ctx.scan_timer+dt
     local living=0
     ctx.allianceTimer=(ctx.allianceTimer or 0)-dt
@@ -252,7 +260,8 @@ function Backup.tick(ctx,dt)
             m.command=m.command+dt
             local p=pos(m.ped)
             -- Enforce the fixed boundary every tick, not only on a threat scan.
-            if m.target and (not inside(ctx,p,3) or not alive(m.target) or not inside(ctx,pos(m.target),0)) then
+            if m.target and (not inside(ctx,p,3) or not alive(m.target) or not inside(ctx,pos(m.target),0)
+                or (not customerInside and not ctx.protection.foes[m.target])) then
                 stop_task(m)
             end
             if not inside(ctx,p,0) then
@@ -277,7 +286,7 @@ function Backup.tick(ctx,dt)
             end
             if target then
                 if target~=m.target then m.task=nil end
-                if set_task(m,"defend",3,function() return Protection.engage(ctx,m.ped,target) end) then
+                if set_task(m,"defend",1.2,function() return Protection.engage(ctx,m.ped,target) end) then
                     m.target=target
                     assignments[target]=(assignments[target] or 0)+1
                     fighting=fighting+1
@@ -300,6 +309,7 @@ function Backup.relocate(ctx)
     local posts=make_posts(center,ctx.radius,ctx.team_size)
     if not posts then return false,"No suitable patrol positions" end
     ctx.center=center; ctx.posts=posts
+    ctx.protection=nil
     for _,m in ipairs(ctx.members) do
         m.post=posts[m.index]; m.goal=nil; m.patrol_wait=0
         stop_task(m)
