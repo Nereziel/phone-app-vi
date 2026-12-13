@@ -6,9 +6,21 @@ local AI = {}
 AI.transports = {"Auto", "Car", "Motorcycle", "Scooter", "On foot"}
 -- Model keys from the VISE vehicle and ped catalogs. Scooter = mobility scooter.
 local vehicles = {
-    Car = {model = "0xD955DFF62D34D472", speed = 11, label = "car"},
-    Motorcycle = {model = "0x10D323D555AC74DB", speed = 10, label = "motorcycle"},
-    Scooter = {model = "0x3CBD42C50F146E14", speed = 5, label = "mobility scooter"},
+    Car = {speed = 11, label = "car", models = {
+        {key="0xD955DFF62D34D472",name="Impaler"},
+        {key="0xBF0A70C52349C98F",name="Stanier G2"},
+        {key="0x3E06C57806FDECD2",name="Asterope GZ"},
+        {key="0xF859BABFBA9680C7",name="Intruder"},
+    }},
+    Motorcycle = {speed = 10, label = "motorcycle", models = {
+        {key="0x10D323D555AC74DB",name="Sanchez"},
+        {key="0x87B6C9B709DD0B2F",name="Esskey"},
+        {key="0x736D06980A834213",name="Carbon RS"},
+        {key="0x3E6C5CF47EB6609D",name="Lectro"},
+    }},
+    Scooter = {speed = 5, label = "mobility scooter", models = {
+        {key="0x3CBD42C50F146E14",name="Boomazoom"},
+    }},
 }
 local DEFAULT_MODEL = "0x4C526F3BBA2D8444"
 local ZERO = "0x0000000000000000"
@@ -109,8 +121,9 @@ local function choose_spawn(owner,model)
     local p=pos(owner)
     if not p then return nil end
     -- Choose a road node away from the customer; avoid occupied spawn points.
+    local start=math.random(0,7)
     for i=0,7 do
-        local a=i*math.pi/4
+        local a=((start+i)%8)*math.pi/4
         local q=road({x=p.x+45*math.cos(a),y=p.y+45*math.sin(a),z=p.z})
         if q and distance(q,p)>=25 and distance(q,p)<=75 and math.abs(q.z-p.z)<8 then
             local near,ok=nearest_vehicle(q,model,12)
@@ -127,8 +140,9 @@ local function on_foot(ctx,reason)
     local p=pos(ctx.owner)
     if not p then ctx.failure="Player position unavailable"; return end
     local q=nil
+    local start=math.random(0,5)
     for i=0,5 do
-        local a=i*math.pi/3
+        local a=((start+i)%6)*math.pi/3
         local x,y=p.x+18*math.cos(a),p.y+18*math.sin(a)
         local nx,ny,nz=read("PATH::_FIND_CLOSEST_NAVMESH_POINT","v3,f32,i32->v3",
             x,y,p.z,8.0,0)
@@ -139,6 +153,7 @@ local function on_foot(ctx,reason)
     end
     if not q then ctx.failure="No safe pedestrian arrival point"; return end
     ctx.actual_transport="On foot"
+    ctx.vehicle_name=nil
     state(ctx,"spawn_ped",reason or "Approaching on foot")
     ctx.cast:spawn_async({model=ctx.model,x=q.x,y=q.y,z=q.z,heading=0,
         snap_ground=true,behavior="none",block_non_temp_events=false,
@@ -156,20 +171,28 @@ local function spawn_driver(ctx)
     end)
 end
 local function start_ride(ctx,transport)
-    local spec=vehicles[transport]
-    if not spec then on_foot(ctx); return end
-    if read("STREAMING::IS_MODEL_A_VEHICLE","u64->b",spec.model)~=true then
-        on_foot(ctx,"Vehicle unavailable; walking"); return
+    local category=vehicles[transport]
+    if not category then on_foot(ctx); return end
+    -- Randomize model selection without retrying the same unavailable model.
+    local start=math.random(1,#category.models)
+    for i=0,#category.models-1 do
+        local model=category.models[(start+i-1)%#category.models+1]
+        if read("STREAMING::IS_MODEL_A_VEHICLE","u64->b",model.key)==true then
+            local spawn=choose_spawn(ctx.owner,model.key)
+            if spawn then
+                ctx.spawn=spawn
+                ctx.spec={model=model.key,speed=category.speed,label=category.label}
+                ctx.actual_transport=transport
+                ctx.vehicle_name=model.name
+                if call("STREAMING::REQUEST_MODEL","u64->",model.key) then
+                    ctx.loading=model.key
+                    state(ctx,"stream_vehicle","Preparing "..category.label)
+                    return
+                end
+            end
+        end
     end
-    ctx.spawn=choose_spawn(ctx.owner,spec.model)
-    if not ctx.spawn then on_foot(ctx,"No suitable road; walking"); return end
-    ctx.spec=spec
-    ctx.actual_transport=transport
-    ctx.loading=spec.model
-    if not call("STREAMING::REQUEST_MODEL","u64->",spec.model) then
-        on_foot(ctx,"Vehicle unavailable; walking"); return
-    end
-    state(ctx,"stream_vehicle","Preparing "..spec.label)
+    on_foot(ctx,"No suitable vehicle or road; walking")
 end
 
 function AI.begin(ctx,config)
@@ -184,7 +207,8 @@ function AI.begin(ctx,config)
     local transport=ctx.transport or "Auto"
     if transport=="Auto" then
         local r=math.random(1,100)
-        transport=r<=65 and "Car" or (r<=95 and "Motorcycle" or "Scooter")
+        -- Default weights: car 60%, motorcycle 30%, mobility scooter 10%.
+        transport=r<=60 and "Car" or (r<=90 and "Motorcycle" or "Scooter")
     end
     start_ride(ctx,transport)
 end
@@ -193,6 +217,7 @@ local function drive_to(ctx,p)
     if not is_driver(ctx.ped,ctx.ride) then return false end
     local goal=road(p)
     if not goal then return false end
+    if distance(pos(ctx.ride),goal)<7 then return false end
     -- Route task, ABI verified statically. Style flags are configurable by code.
     -- The straight-line driving native is deliberately not used across terrain.
     return call("TASK::TASK_VEHICLE_DRIVE_TO_COORD","h,h,v3,f32,i32,u64,i32,f32,f32->",
@@ -244,7 +269,7 @@ function AI.dispatch(ctx,dt)
     elseif ctx.ai=="wait_vehicle" then
         local candidate,ok=nearest_vehicle(ctx.spawn,ctx.spec.model,8)
         if ok and candidate and distance(pos(candidate),ctx.spawn)<8 and
-            read("ENTITY::GET_ENTITY_MODEL","h->u64",candidate)==ctx.spec.model and empty_driver(candidate) then
+            string.lower(tostring(read("ENTITY::GET_ENTITY_MODEL","h->u64",candidate)))==string.lower(ctx.spec.model) and empty_driver(candidate) then
             -- Creation returns no handle. Match model and position only after a clear precheck.
             ctx.ride=candidate
             release_model(ctx)
