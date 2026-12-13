@@ -22,7 +22,30 @@ local vehicles = {
         {key="0x3CBD42C50F146E14",name="Boomazoom"},
     }},
 }
-local DEFAULT_MODEL = "0x4C526F3BBA2D8444"
+-- Curated roster from the supplied ped list and VISE model catalog.
+-- Model labels are descriptions, not guaranteed clothing presets.
+local roster = {
+    {model="s_m_x_privatesecuritybodyguard_00", label="Personal bodyguard"},
+    {model="s_m_x_aa_privatesecurityhigh_00", label="Private security"},
+    {model="s_m_x_aa_privatesecurityhighend_00", label="High-end security (M)"},
+    {model="s_f_x_aa_privatesecurityhighend_00", label="High-end security (F)"},
+    {model="s_m_x_di_privatesecurity_00", label="Private security (M)"},
+    {model="s_f_x_di_privatesecurity_00", label="Private security (F)"},
+    {model="s_m_x_aa_securityguard_00", label="Security guard (M)"},
+    {model="s_f_x_aa_securityguard_00", label="Security guard (F)"},
+}
+-- Weapon-spec keys present in the supplied weapon list and VISE catalog.
+-- These describe existing weapons, not arbitrary asynchronous give-item requests.
+local personal_weapons = {
+    [0x63701876]="Duke 1922", [0x362C337E]="Girardi ES9",
+    [0xB46F4EFE]="Girardi ES18", [0x5875B5DC]="Klose K17",
+    [0x58A6DAA2]="Klose K17 MCD", [0x9FCAD864]="Schlamm DRX",
+    [0xA0F6D6A7]="Scorpio Nipper .38", [0x29EB8AE0]="Fairview Kalinga .50",
+    [0x78F78BAD]="AdB PD-90", [0x5EA6E528]="BZI Vatra",
+    [0x3B209582]="Deever Tech DSG", [0x42A2194A]="Schlamm DW-9",
+    [0x9B877501]="Vom Feuer VF5", [0xEDDA1BF8]="Vom Feuer VF5C",
+    [0x241C85A2]="Wortham W-10", [0x817F229B]="Zhang Wu Type 9",
+}
 local ZERO = "0x0000000000000000"
 local function call(name, sig, ...)
     return pcall(vise.native.call, name, sig, ...)
@@ -44,6 +67,90 @@ end
 local function finite(n)
     return type(n) == "number" and n == n and math.abs(n) < 1000000
 end
+local function choose_guard(config)
+    local candidates=roster
+    if type(config.model)=="string" and #config.model>0 then
+        candidates={{model=config.model,label="Custom bodyguard"}}
+    end
+    local start=math.random(1,#candidates)
+    for i=0,#candidates-1 do
+        local entry=candidates[(start+i-1)%#candidates+1]
+        local key=NPC.resolve_model_hash(entry.model)
+        if key and read("STREAMING::IS_MODEL_A_PED","u64->b",key)==true then
+            return key,entry.label
+        end
+    end
+    return nil,nil
+end
+
+local function held_weapon(ped)
+    local key=read("WEAPON::GET_BEST_PED_WEAPON","h,b,b->u32",ped,false,false)
+    if type(key)~="number" then return nil end
+    key=key%4294967296
+    if key==0 or key==0x5595784F then return nil end
+    if read("WEAPON::IS_WEAPON_VALID","u32->b",key)~=true then return nil end
+    if read("WEAPON::HAS_PED_GOT_WEAPON","h,u32,i32,b->b",ped,key,0,false)~=true then return nil end
+    return key
+end
+
+local function read_armour(ctx)
+    local total=read("PED::_GET_PED_TOTAL_ARMOUR","h->f32",ctx.ped)
+    if finite(total) and total>=0 then ctx.armour_total=math.floor(total+0.5) end
+end
+
+local function setup_equipment(ctx)
+    local key=held_weapon(ctx.ped)
+    -- Preserve suitable personal equipment when it exists; otherwise request
+    -- the documented security fallback. No guessed item-task type tokens.
+    if not ctx.armed then
+        ctx.loadout_name="Natural equipment"
+    elseif key and personal_weapons[key] then
+        ctx.loadout_name="Personal equipment"
+    else
+        local accepted=NPC.give_loadout(ctx.ped,NPC.LOADOUTS.POLICE_OFFICER)
+        ctx.loadout_name=accepted and "Standard loadout" or "Loadout unavailable"
+    end
+    ctx.weapon_name="Checking..."
+    ctx.gear_elapsed=0
+    ctx.gear_poll=0
+    ctx.gear_pending=true
+
+    -- Optional, one-time partial armour fill, only within positive per-zone
+    -- capacity reported by the game. Do not invent capacity or refill in combat.
+    if math.random()<ctx.armour_chance then
+        local fraction=math.random(35,75)/100
+        for zone=0,5 do
+            local cap=read("PED::_GET_PED_MAX_ARMOUR_ON_BODY_PART","h,i32->f32",ctx.ped,zone)
+            local current=read("PED::_GET_PED_ARMOUR_ON_BODY_PART","h,i32->f32",ctx.ped,zone)
+            if finite(cap) and cap>0 and finite(current) and current>=0 and cap*fraction>current then
+                call("PED::_FORCE_SET_PED_ARMOUR_ON_BODY_PART","h,f32,i32,b->",
+                    ctx.ped,cap*fraction,zone,false)
+            end
+        end
+    end
+    read_armour(ctx)
+end
+
+local function update_equipment(ctx,dt)
+    if not ctx.gear_pending or not alive(ctx.ped) then return end
+    ctx.gear_elapsed=ctx.gear_elapsed+dt
+    ctx.gear_poll=ctx.gear_poll+dt
+    if ctx.gear_poll<0.5 then return end
+    ctx.gear_poll=0
+    local key=held_weapon(ctx.ped)
+    if key then
+        ctx.weapon_name=personal_weapons[key] or string.format("Weapon 0x%08X",key)
+        -- A requested collection can arrive asynchronously; wait for its
+        -- expected pistol or allow the full observation window to elapse.
+        if ctx.loadout_name~="Standard loadout" or key==0x5875B5DC or ctx.gear_elapsed>=5 then
+            ctx.gear_pending=false
+        end
+    elseif ctx.gear_elapsed>=5 then
+        ctx.weapon_name="Not confirmed"
+        ctx.gear_pending=false
+    end
+end
+
 local function pos(h)
     if not exists(h) then return nil end
     local x,y,z = read("ENTITY::GET_ENTITY_COORDS", "h,b->v3", h, true)
@@ -196,8 +303,8 @@ local function start_ride(ctx,transport)
 end
 
 function AI.begin(ctx,config)
-    ctx.model=config.model or DEFAULT_MODEL
     ctx.armed=config.armed~=false
+    ctx.armour_chance=math.clamp(tonumber(config.armour_chance) or 0.6,0,1)
     ctx.mode="follow"
     ctx.cast=NPC.Director.new({default_cleanup_mode="release",auto_cleanup_on_unload=false,
         prune_dead_on_tick=false})
@@ -206,6 +313,8 @@ function AI.begin(ctx,config)
     ctx.command_time=0
     ctx.scan_timer=0
     ctx.last_target=nil
+    ctx.model,ctx.guard_name=choose_guard(config)
+    if not ctx.model then ctx.failure="No available bodyguard model"; return end
     local transport=ctx.transport or "Auto"
     if transport=="Auto" then
         local r=math.random(1,100)
@@ -246,6 +355,7 @@ function AI.dispatch(ctx,dt)
     ctx.command_time=ctx.command_time+dt
     ctx.cast:tick(dt)
     if ctx.failure then return false,ctx.failure end
+    update_equipment(ctx,dt)
     if not alive(ctx.owner) then return false,"Customer unavailable" end
     if ctx.cancelled then
         ctx.ai_status="Cancelling order"
@@ -291,7 +401,7 @@ function AI.dispatch(ctx,dt)
             if type(relation)=="number" then
                 call("PED::SET_PED_RELATIONSHIP_GROUP_HASH","h,u32->",ctx.ped,relation%4294967296)
             end
-            if ctx.armed then NPC.give_loadout(ctx.ped,NPC.LOADOUTS.POLICE_OFFICER) end
+            setup_equipment(ctx)
             if exists(ctx.ride) and empty_driver(ctx.ride) then
                 -- Seat the newly spawned driver before the visible approach.
                 if call("PED::SET_PED_INTO_VEHICLE","h,h,i32->",ctx.ped,ctx.ride,-1) then
@@ -409,10 +519,12 @@ function AI.tick(ctx,dt)
     ctx.cast:tick(dt)
     if not alive(ctx.ped) then return "Bodyguard lost" end
     if not alive(ctx.owner) then return "Customer unavailable" end
+    update_equipment(ctx,dt)
     ctx.command_time=ctx.command_time+dt
     ctx.scan_timer=ctx.scan_timer+dt
     if ctx.scan_timer<0.6 then return end
     ctx.scan_timer=0
+    read_armour(ctx)
     local p,g=pos(ctx.owner),pos(ctx.ped)
     if not p or not g then return "Bodyguard unavailable" end
     local d=distance(p,g)
