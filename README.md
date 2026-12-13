@@ -2,7 +2,7 @@
 
 ![Vice Services app icon](scripts/icons/vice_services.png)
 
-Vice Services 1.0.1 is a hybrid VISE phone app and required native Windows x64 ASI. It provides personal protection, fixed-zone security, chauffeur and medical callouts.
+Vice Services 1.0.2 is a hybrid VISE phone app and required native Windows x64 ASI. It provides personal protection, fixed-zone security, chauffeur and medical callouts.
 
 ## Installation
 
@@ -43,7 +43,7 @@ The design draws on [Kerosene](https://github.com/ACDevkit/Kerosene/blob/HEAD/sr
 - A yellow blip follows the bodyguard. Smaller white blips follow individual backup members. Set CONFIG.show_guard_blips to false to hide personnel while keeping the patrol radius. Blips use world_nav and are removed on death, cancellation or service cleanup.
 - Indoors, Bodyguard walks from an outdoor roadside staging point 32–65 m away horizontally (preferred rings 45 and 55 m). If the customer enters a building before a vehicle is created, dispatch switches to the same outdoor approach. No close indoor spawn or teleport is used. Arrival requires matching interior IDs and a height difference of at most 1.8 m. The actual engine route through doors and stairs must be reachable; otherwise the order times out without payment.
 - Outdoors, vehicle arrivals require a road node within 22 m and 4 m vertically. Otherwise the guard walks. A vehicle already requested from the game cannot be recalled.
-- Backup accepts indoor and outdoor zones, including explicit relocation. Indoor posts are compact and separated, within the selected interior and floor; guards and threats in other interiors or on another floor are excluded. Both services prefer roadside pedestrian navmesh points and reject occupied ones. Only outdoor orders can fall back to a distant non-road pedestrian point. If interior identification, safe staging or four patrol posts fail, the order ends without payment.
+- Backup accepts indoor and outdoor zones, including explicit relocation. Indoor posts are compact and separated, within the selected interior and floor; guards and threats in other interiors or on another floor are excluded. The initial Backup squad uses a shared SUV and disembarks at an exterior road node. Bodyguard pedestrian approaches and individual Backup replacements prefer roadside navmesh points and reject occupied ones. Only outdoor pedestrian approaches can fall back to a distant non-road point. If interior identification, safe staging or four patrol posts fail, the order ends without payment.
 
 ## Automatic arrival
 
@@ -89,7 +89,7 @@ Each order randomly starts from a curated roster of eight private-security and s
 
 ## Backup - area security
 
-Select **Backup** in the phone app, choose a duration and patrol radius (40, 60 or 90 m), and confirm. Default cost: $800 for 10 minutes. A team of four NPCs from the curated security roster spawns at separated outdoor staging points and walks to its assigned posts. The fixed zone is centred on the customer's location when the order is submitted, including its interior and floor. All four members must reach their posts and confirm equipment before the bank debit and countdown. Indoor posts use compact patrol loops rather than outdoor sector distances. The app attempts to mark the radius on the map. Backup currently arrives on foot, not in a shared vehicle; its replacement uses the same approach.
+Select **Backup** in the phone app, choose a duration and patrol radius (40, 60 or 90 m), and confirm. Default cost: $800 for 10 minutes. A team of four NPCs arrives together in a randomly selected SUV (Cavalcade XL, Granger 3600LX, Landstalker XL or Aleutian). The vehicle is created at a road node 32–37 m from the customer. After confirming the new vehicle and three available passenger seats, the squad is created at separated outdoor boarding points and seated. The driver takes a distinct exterior road destination near the fixed zone. Only after parking and confirming that all four members have exited do they walk to their assigned posts. The fixed zone is centred on the customer's location when the order is submitted, including its interior and floor. All four members must reach their posts and confirm equipment before the bank debit and countdown. Indoor posts use compact patrol loops rather than outdoor sector distances. The app attempts to mark the radius on the map. The initial squad requires a suitable vehicle and reachable exterior route. Failure, cancellation or inadequate seating ends the order without a debit; there is no silent pedestrian fallback. A single replacement member still approaches on foot from a distant outdoor staging point.
 
 - The team patrols its assigned posts and engages confirmed attackers of the customer (while inside the zone) or team members, rather than neutral NPCs.
 - If a guard or target leaves the boundary, the AI clears its combat task and issues a return-to-zone task. The engine can still temporarily carry NPCs across the boundary.

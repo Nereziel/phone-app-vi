@@ -12,7 +12,8 @@ All items below require the actual installed runner. Offline tests and Windows c
 - [ ] Bodyguard follows, waits at fixed post, regroups, boards an available passenger seat, refuses full/moving vehicle, returns after combat.
 - [ ] Injury threshold and recovery; verify native AI actually survives reasonably without invulnerability.
 - [ ] Confirm death of a paid bodyguard; one replacement, same quote, time paused, no new debit; second death ends.
-- [ ] Order Backup indoors and outdoors; all four walk to separate posts before debit, maximum two responders per threat, fixed interior/floor when player leaves, no response to unrelated floors/interiors.
+- [ ] Order Backup indoors and outdoors; a distant SUV appears first, all four board before departure, the driver reaches an exterior road destination and stops before anyone exits. All four walk to separate posts before debit. Verify insufficient seats, blocked route and cancellation during vehicle creation or travel.
+- [ ] Check maximum two responders per threat, fixed interior/floor when player leaves, no response to unrelated floors/interiors.
 - [ ] Confirm loss of one member; surviving members patrol while replacement fills the original sector; no duplicate or charge.
 - [ ] Move zone, cancel during arrival/replacement, dismiss, expire, player change, script reload, unstreamed actor.
 - [ ] Verify insufficient bank balance, ASI timeout, invalid model, inaccessible navmesh and ambiguous vehicle snapshots fail safely.

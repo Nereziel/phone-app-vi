@@ -16,3 +16,7 @@ Environment: local network/git clone and Windows compiler unavailable; isolated 
 ## 1.0.1: distant arrivals and interior patrols
 
 Ruling: retain the verified vehicle snapshot bounds rather than extending unverified native ownership detection. Bodyguard vehicles stage 32–37 m away; pedestrian approaches use exterior roadside navmesh points 32–65 m away. Backup walks from exterior staging, including replacements; no shared team vehicle is added. Indoor patrols use compact posts in the same interior/floor. No fallback that spawns inside the building or next to the player. If navigation cannot reach the order, it fails without a new debit. Offline tests simulate positions and interior IDs, not actual door traversal.
+
+## 1.0.2: shared Backup SUV
+
+Initial Backup deployment requires a four-seat vehicle, selected from the verified SUV model catalog and checked for actual passenger capacity. The existing bounded before/after snapshot mechanism identifies the created car. Squad members board on the exterior, travel together to a distinct road destination, exit only when stopped and continue on foot to the fixed posts. Failed initial vehicle deployments do not silently become pedestrian deployments. The individual included replacement remains a distant pedestrian approach. Native vehicle ownership is still inferred from snapshots, and driving and indoor pathfinding require live acceptance. Mock regressions cover the complete trip, inadequate capacity, occupied seats and cancellation while creation is pending.
