@@ -4,8 +4,8 @@
 -- Set enable_overlay = true in vise.ini. Native gameplay is not needed to load.
 -- All native calls are made from the script tick (or cleanup during unload).
 local PhoneApp = require("phone_app")
-local BodyguardAI = require("bodyguard_ai")
-local BackupAI = require("backup_ai")
+local BodyguardAI = require("vcser_bodyguard_ai")
+local BackupAI = require("vcser_backup_ai")
 local WorldNav = require("world_nav")
 
 local CONFIG = {

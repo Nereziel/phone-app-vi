@@ -60,7 +60,9 @@ Controls: arrow keys or D-pad to select; left/right to change arrival or radius;
 - Low-health retreat from confirmed threats.
 - No invincibility, forced player vehicle entry, or global hostility changes.
 
-The service interface is independent of the phone UI. Configuration for price, duration, optional fixed bodyguard model, loadout and armour chance is in `scripts/vice_services.luau`. Arrival model pools, personnel roster, weapon-name lookup and AI logic are in `scripts/lib/bodyguard_ai.luau`.
+The service interface is independent of the phone UI. Configuration for price, duration, optional fixed bodyguard model, loadout and armour chance is in `scripts/vice_services.luau`. Arrival model pools, personnel roster, weapon-name lookup and AI logic are in `scripts/lib/vcser_bodyguard_ai.luau`.
+
+All project-owned modules in `scripts/lib/` use the `vcser_` prefix. Upstream VISE library names are unchanged.
 
 ## Compatibility and limitations
 
