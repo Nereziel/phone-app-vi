@@ -171,7 +171,7 @@ assert(not released[survivor])
 `)
 
 await run("Backup drives four members to an indoor order before readiness",`
-local function scenario(capacity,occupied,cancel)
+local function scenario(capacity,occupied,cancel,death)
     local owner,car=string.rep("p",16),string.rep("v",16)
     local zero=string.rep(string.char(0),16)
     local center={x=100,y=200,z=30}
@@ -179,6 +179,7 @@ local function scenario(capacity,occupied,cancel)
     local seated,seatFor={},{}
     local carModel,carSpeed,carGoal=nil,0,nil
     local requests,spawns,drives,exits,releases=0,0,0,0,0
+    local slowed=false
     local pending,queued,walks=nil,nil,{}
     local function interior(p)
         if not p then return nil end
@@ -217,7 +218,8 @@ local function scenario(capacity,occupied,cancel)
             if n=="PED::GET_VEHICLE_PED_IS_USING" then return seatFor[a]~=nil and car or zero end
             if n=="TASK::TASK_VEHICLE_DRIVE_TO_COORD" then
                 assert(a==seated[-1] and b==car and seated[0] and seated[1] and seated[2],"all four seated before driving")
-                assert(f>=17 and f<=22,"brisk approach cruise speed")
+                if drives==0 then assert(f>=17 and f<=22,"brisk approach cruise speed")
+                else assert(f>=7 and f<=10,"slow approach before parking");slowed=true end
                 drives+=1;carGoal={x=c,y=d,z=e};assert(interior(carGoal)==0 and distance(carGoal,coords[car])>=12,"drive to distinct outdoor destination")
                 carSpeed=8;return
             end
@@ -271,6 +273,20 @@ local function scenario(capacity,occupied,cancel)
     if capacity<3 or occupied then assert(why and spawns==0 and drives==0,"reject unsuitable vehicle");Backup.stop(ctx);assert(releases==1);return end
     assert(not why and drives==1 and spawns==4 and not ok,"four members drive together")
     ok,why=step();assert(not ok and not why and exits==0,"no exit during travel")
+    if death then
+        ctx.cancelled=true
+        assert(not Backup.drain(ctx,.5) and carSpeed==0 and exits==0,"stop moving SUV before exiting")
+        for i=1,5 do if Backup.drain(ctx,.5) then break end end
+        assert(exits==4 and not next(walks),"owner loss cancels patrol arrival")
+        Backup.stop(ctx)
+        assert(releases==1 and drives==1,"one release and no resumed drive")
+        return
+    end
+    local initial=coords[car]
+    local distanceLeft=distance(initial,carGoal)
+    local f=20/distanceLeft
+    coords[car]={x=carGoal.x+(initial.x-carGoal.x)*f,y=carGoal.y+(initial.y-carGoal.y)*f,z=carGoal.z+(initial.z-carGoal.z)*f}
+    ok,why=step();assert(not ok and not why and slowed,"decelerate before parking")
     coords[car]=carGoal
     for i=1,10 do
         ok,why=step()
@@ -292,6 +308,7 @@ scenario(3,false,false)
 scenario(2,false,false)
 scenario(3,true,false)
 scenario(3,false,true)
+scenario(3,false,false,true)
 `)
 
 await run("Owner loss drains accepted work without activation or replacement",`

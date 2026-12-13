@@ -573,13 +573,14 @@ local fail=false
 local guardDead=false
 local pluginOnline=true
 local customerInterior=0
+local customerDead=false
 local function noOp() end
 local vise={
     native={available=function()return true end,handle_valid=function()return true end,
         call=function(n,s,a,b)
             if n=="PLAYER::PLAYER_PED_ID" then return owner end
             if n=="ENTITY::DOES_ENTITY_EXIST" then return true end
-            if n=="PED::IS_PED_DEAD_OR_DYING" then return false end
+            if n=="PED::IS_PED_DEAD_OR_DYING" then return a==owner and customerDead end
             if n=="VISE::_ADD_CASH" then
                 assert(a==0x545AA73A,"bank only")
                 if b~=0 then table.insert(debits,b); funds+=b end
@@ -629,7 +630,11 @@ local function dispatch(c)
 end
 modules.vcser_bodyguard_ai={begin=function(c)ctxGuard=c;c.mode="follow" end,dispatch=dispatch,tick=function()
     if guardDead then guardDead=false;return "Bodyguard lost","confirmed_dead" end
-end,stop=noOp,cancel=function(c)c.cancelled=true end,set_mode=function(c,m)c.mode=m end}
+end,stop=noOp,drain=function(c)
+    assert(c.cancelled)
+    c.drainCount=(c.drainCount or 0)+1
+    return c.drainCount>=2
+end,cancel=function(c)c.cancelled=true end,set_mode=function(c,m)c.mode=m end}
 modules.vcser_backup_ai={radii={"40 m","60 m","90 m"},begin=function(c)ctxBackup=c end,dispatch=dispatch,tick=noOp,stop=noOp,cancel=noOp,relocate=noOp}
 modules.vcser_chauffeur={styles={"Normal","Fast"},begin=noOp,dispatch=dispatch,tick=noOp,stop=noOp,cancel=noOp,command=noOp}
 modules.vcser_medical={begin=noOp,dispatch=dispatch,tick=noOp,stop=noOp,cancel=noOp}
@@ -698,6 +703,14 @@ ready=true;frame();frame()
 assert(ctxGuard.state=="active" and ctxGuard.paid_amount==600 and #debits==2 and ctxGuard.remaining<=saved)
 guardDead=true;frame()
 assert(#debits==2 and funds==7000,"second loss must not charge")
-return "Phone checkout, bank and replacement checks OK"
+select("Services");select("Bodyguard")
+ready=false;select("Pay by bank")
+assert(ctxGuard.state=="dispatch" and ctxBackup.state=="active")
+customerDead=true;ready=true;frame()
+assert(ctxGuard.state=="ending" and ctxGuard.cancelled and ctxBackup.state=="ended","death cancels pending and active services")
+assert(#debits==2 and funds==7000)
+customerDead=false;frame();frame()
+assert(ctxGuard.state=="ended" and #debits==2 and funds==7000,"respawn cannot resume old order")
+return "Phone checkout, bank, replacement and owner-loss checks OK"
 `,"checkout",true)
 console.log(await checkout())

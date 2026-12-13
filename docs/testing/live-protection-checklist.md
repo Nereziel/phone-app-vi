@@ -7,7 +7,7 @@ All items below require the actual installed runner. Offline tests and Windows c
 - [ ] Open and close phone repeatedly; no stock-menu double navigation.
 - [ ] Order Standard and Professional at 10/20/30 minutes, confirm actual weapon, max health, armor and exactly one bank debit.
 - [ ] Check Tactical remains unavailable with no verified collection. Unsupported premium armor or rifle fails without charge.
-- [ ] Outdoor car/motorcycle/mobility scooter at 32–37 m and pedestrian staging at 32–65 m; check real movement, seating and no native trampoline fault.
+- [ ] Outdoor car/motorcycle/mobility scooter at 50–55 m and pedestrian staging at 50–150 m; check real movement, seating and no native trampoline fault.
 - [ ] Request Bodyguard and Backup from a reachable interior. Verify outdoor roadside staging, door/stair traversal, no close indoor spawn, correct floor, and no charge if unreachable.
 - [ ] Bodyguard follows, waits at fixed post, regroups, boards an available passenger seat, refuses full/moving vehicle, returns after combat.
 - [ ] Injury threshold and recovery; verify native AI actually survives reasonably without invulnerability.
@@ -16,6 +16,8 @@ All items below require the actual installed runner. Offline tests and Windows c
 - [ ] Check maximum two responders per threat, fixed interior/floor when player leaves, no response to unrelated floors/interiors.
 - [ ] Confirm loss of one member; surviving members patrol while replacement fills the original sector; no duplicate or charge.
 - [ ] Move zone, cancel during arrival/replacement, dismiss, expire, player change, script reload, unstreamed actor.
+- [ ] Kill the customer during initial vehicle creation, boarding, driving, active protection and replacement. Confirm all orders terminate, no extra debit or replacement, no new spawn submission, markers removed, groups restored and stopped-vehicle exit where possible. Confirm respawn cannot revive the old contract. Observe late creations and engine despawn (not guaranteed immediate deletion).
+- [ ] Verify 50–55 m vehicle staging and 50–150 m pedestrian staging, including unavailable or saturated nearby list. Observe brisk car/SUV/motorcycle approach, slower last 25–28 m, traffic behavior and safe braking.
 - [ ] Verify insufficient bank balance, ASI timeout, invalid model, inaccessible navmesh and ambiguous vehicle snapshots fail safely.
 - [ ] Verify Chauffeur/Medical and stock libraries remain functional.
 - [ ] Review vise.log for native faults, repeated debits, orphaned NPCs and stale task/marker cleanup.
