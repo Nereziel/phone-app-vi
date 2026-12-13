@@ -1,4 +1,4 @@
--- Vice Services v0.1 | GTA VI story mode | VISE Luau
+-- Vice Services v0.1 | VISE Luau
 -- Install: copy to <runner>/scripts/vice_services.luau.
 -- Requires the upstream phone_app, npc_director and world_nav modules.
 -- Set enable_overlay = true in vise.ini. Native gameplay is not needed to load.
@@ -61,7 +61,7 @@ local function wallet(delta)
 end
 
 local function follow(guard, owner)
-    -- ABI 1.0.2.1: 128-bit entity handles and packed v3; not GTA V's ABI.
+    -- ABI 1.0.2.1: 128-bit entity handles and packed v3.
     return native("TASK::TASK_FOLLOW_TO_OFFSET_OF_ENTITY",
         "h,h,v3,f32,i32,f32,b,b,b,b,b->",
         guard, owner, 0.0, -2.0, 0.0, 2.0, -1, 2.0,
@@ -70,7 +70,7 @@ end
 
 local function join_group(guard, owner)
     local ok, group = native("PED::GET_PED_GROUP_INDEX", "h->h", owner)
-    if not ok or not vise.native.handle_valid(group) then return nil end
+    if not ok or type(group) ~= "string" or not vise.native.handle_valid(group) then return nil end
     local joined = native("PED::SET_PED_AS_GROUP_MEMBER", "h,h->", guard, group)
     if not joined then return nil end
     local checked, member = native("PED::IS_PED_GROUP_MEMBER", "h,h,b->b", guard, group, false)
@@ -256,7 +256,7 @@ local function advance(dt)
         end
         balance = after
         ctx.state = "active"
-        notice("Bodyguard active")
+        notice(ctx.service.label .. " active")
         return
     end
     ctx.remaining = math.max(0, ctx.remaining - dt)
@@ -357,7 +357,7 @@ vise.on_tick(function(dt)
         if pending_action then
             local cmd = pending_action; pending_action = nil
             if cmd.kind == "hire" then request(cmd.service)
-            elseif cmd.kind == "dismiss" and order and order.state == "active" then finish("Bodyguard dismissed") end
+            elseif cmd.kind == "dismiss" and order and order.state == "active" then finish(order.service.label .. " dismissed") end
         end
         refresh = refresh - dt
         if refresh <= 0 then
