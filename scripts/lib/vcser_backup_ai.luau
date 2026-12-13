@@ -7,6 +7,7 @@ local Actor = require("vcser_actor")
 local Policy = require("vcser_ai_policy")
 local Runtime = require("vcser_ai_runtime")
 local Arrival = require("vcser_arrival")
+local Team = require("vcser_team_transport")
 local Backup = {}
 Backup.radii = {"40 m", "60 m", "90 m"}
 local ZERO = string.rep("\0",16)
@@ -145,6 +146,8 @@ function Backup.begin(ctx,config)
     ctx.armed=config.armed~=false
     ctx.proactive=config.proactive_defense~=false
     ctx.defend_wanted_police=config.defend_wanted_police~=false
+    local ok,why=Team.begin(ctx)
+    if not ok then ctx.failure=why;return end
     marker(ctx)
 end
 
@@ -153,11 +156,14 @@ local function spawn_next(ctx)
     local post=ctx.posts[index]
     local avoid=ctx.arrival_origins or {}
     ctx.arrival_origins=avoid
-    local q=Arrival.foot(ctx.center,ctx.zone_interior or 0,avoid,post)
+    local q
+    if ctx.state~="replacing" and ctx.team_trip and ctx.team_trip.phase=="boarding" and not ctx.replacing_member then
+        q=Team.spawn_point(ctx,avoid)
+    else q=Arrival.foot(ctx.center,ctx.zone_interior or 0,avoid,post) end
     if not q then
         ctx.spawnRetries=(ctx.spawnRetries or 0)+1
         ctx.spawnDelay=1
-        if ctx.spawnRetries>=5 then ctx.failure="No safe outdoor approach for backup" end
+        if ctx.spawnRetries>=5 then ctx.failure="No safe backup boarding or approach point" end
         return
     end
     ctx.spawnRetries=0
@@ -198,12 +204,10 @@ local function setup_member(ctx,result,replacement)
     if not replacement then table.insert(ctx.members,member);ctx.team_alive=#ctx.members end
     return member
 end
--- A person is ready only at the assigned post, on the right floor,
--- with the confirmed equipment/profile. Walk concurrently with serial creation.
-local function arrival_ready(ctx,m,dt)
+-- Poll the native profile during boarding as well as walking: do not leave
+-- a two-second ASI reply waiting until the vehicle has reached the zone.
+local function equipment_ready(ctx,m,dt)
     if not alive(m.ped) then return false,"Backup member lost before arrival" end
-    local p=pos(m.ped)
-    if not p then return false,"Backup member position unavailable" end
     local profileReady=true
     if ctx.bridge then
         local ok,why=Actor.poll(ctx.bridge,m.profile)
@@ -218,6 +222,14 @@ local function arrival_ready(ctx,m,dt)
         m.gear_wait=(m.gear_wait or 0)+dt
         if m.gear_wait>12 then return false,"Backup equipment unavailable" end
     else m.gear_wait=0 end
+    return armed and profileReady
+end
+-- Activation still requires all four members at their assigned posts.
+local function arrival_ready(ctx,m,dt)
+    local equipped,why=equipment_ready(ctx,m,dt)
+    if why then return false,why end
+    local p=pos(m.ped)
+    if not p then return false,"Backup member position unavailable" end
     m.command=(m.command or 0)+dt
     local arrived=Location.in_zone(ctx,p,Location.of(m.ped),0) and distance(p,m.post)<=4
         and ((ctx.zone_interior or 0)==0 or math.abs(p.z-m.post.z)<=1.8)
@@ -228,21 +240,53 @@ local function arrival_ready(ctx,m,dt)
     Runtime.issue(m,"arrived",4,function()
         return call("TASK::TASK_STAND_STILL","h,i32->",m.ped,5000)
     end,"task","command")
-    return armed and profileReady
+    return equipped
 end
 function Backup.dispatch(ctx,dt)
     if ctx.failure then return false,ctx.failure end
     ctx.elapsed=ctx.elapsed+dt
     ctx.cast:tick(dt)
+    local trip=ctx.team_trip
     if ctx.cancelled then
-        if not ctx.pending then return false,"Backup cancelled" end
+        if ctx.pending then return false end
+        if Team.cancel(ctx,dt) then return false,"Backup cancelled" end
         return false
     end
-    if ctx.elapsed>165 then return false,"Backup arrival timed out" end
-    if ctx.spawn_result then
-        local result=ctx.spawn_result; ctx.spawn_result=nil
-        if not setup_member(ctx,result) then return false,ctx.failure or "Backup member unavailable" end
-        ctx.next_member=ctx.next_member+1
+    if ctx.elapsed>240 and not ctx.pending then return false,"Backup arrival timed out" end
+    if not trip then return false,"Backup vehicle dispatch unavailable" end
+    if trip.phase=="stream" or trip.phase=="await" then
+        local ready,why=Team.prepare(ctx,dt)
+        if why then return false,why end
+        if not ready then return false end
+    end
+    if trip.phase=="boarding" then
+        if ctx.spawn_result then
+            local result=ctx.spawn_result;ctx.spawn_result=nil
+            if not setup_member(ctx,result) then return false,ctx.failure or "Backup member unavailable" end
+            ctx.next_member+=1
+        end
+        local boarded,equipped=0,0
+        for _,m in ipairs(ctx.members) do
+            local gear,why=equipment_ready(ctx,m,dt)
+            if why then return false,why end
+            if gear then equipped+=1 end
+            local seated,reason=Team.board(ctx,m,dt)
+            if reason then return false,reason end
+            if seated then boarded+=1 end
+        end
+        ctx.ai_status=string.format("Boarding SUV %d/%d",boarded,ctx.team_size)
+        if boarded==ctx.team_size and equipped==ctx.team_size then
+            local _,why=Team.trip(ctx,dt)
+            return false,why
+        end
+        ctx.spawnDelay=math.max(0,(ctx.spawnDelay or 0)-dt)
+        if #ctx.members<ctx.team_size and not ctx.pending and ctx.spawnDelay==0 then spawn_next(ctx) end
+        return false
+    elseif trip.phase~="done" then
+        -- Nothing can walk to a post until the whole squad has exited.
+        local ready,why=Team.trip(ctx,dt)
+        if why then return false,why end
+        if not ready then return false end
     end
     local ready=0
     for _,m in ipairs(ctx.members) do
@@ -251,13 +295,10 @@ function Backup.dispatch(ctx,dt)
         if ok then ready+=1 end
     end
     ctx.team_ready=ready
-    ctx.ai_status=string.format("Arriving from street %d/%d",ready,ctx.team_size)
+    ctx.ai_status=string.format("Walking to posts %d/%d",ready,ctx.team_size)
     if ready==ctx.team_size and #ctx.members==ctx.team_size then
         Protection.poll(ctx,0);ctx.ai_status="Patrol active";return true
     end
-    if #ctx.members==ctx.team_size then return false end
-    ctx.spawnDelay=math.max(0,(ctx.spawnDelay or 0)-dt)
-    if not ctx.pending and ctx.spawnDelay==0 then spawn_next(ctx) end
     return false
 end
 
@@ -438,6 +479,7 @@ function Backup.replace_begin(ctx,index)
     ctx.alliances[lost.ped]=nil
     if exists(lost.ped) then ctx.cast:release(lost.ped) end
     ctx.next_member=index;ctx.spawnRetries=0;ctx.spawnDelay=0
+    ctx.replacing_member=true
     ctx.arrival_origins={}
     ctx.pending=false;ctx.spawn_result=nil;ctx.failure=nil
     ctx.replacement_elapsed=0;ctx.replacement_member=nil;ctx.replacement_ped=nil
@@ -460,7 +502,7 @@ function Backup.replace_abort(ctx)
         if exists(ped) then ctx.cast:release(ped) end
     end
     ctx.replacement_member=nil;ctx.replacement_ped=nil;ctx.spawn_result=nil
-    ctx.failure=nil;ctx.loss_index=nil
+    ctx.failure=nil;ctx.loss_index=nil;ctx.replacing_member=nil
     ctx.ai_status="Patrolling with reduced team"
 end
 function Backup.replace_drain(ctx,dt)
@@ -499,7 +541,7 @@ function Backup.replace_step(ctx,dt)
         if why then return false,why end
         if ready then
             table.insert(ctx.members,m);ctx.team_alive=(ctx.team_alive or 0)+1
-            ctx.replacement_member=nil;ctx.replacement_ped=nil;ctx.loss_index=nil
+            ctx.replacement_member=nil;ctx.replacement_ped=nil;ctx.loss_index=nil;ctx.replacing_member=nil
             ctx.ai_status="Patrol replacement ready";return true
         end
         ctx.ai_status="Replacement approaching from street"
@@ -536,13 +578,16 @@ function Backup.cancel(ctx)
     ctx.ai_status="Cancelling backup"
 end
 function Backup.stop(ctx)
+    Team.stop(ctx)
     if ctx.replacement_member then Actor.cancel(ctx.bridge,ctx.replacement_member.profile) end
     for _,m in ipairs(ctx.members or {}) do Actor.cancel(ctx.bridge,m.profile) end
     if ctx.blip then Nav.remove_blip(ctx.blip); ctx.blip=nil end
     if ctx.cast then
         for _,ped in ipairs(ctx.cast:peds()) do
             if alive(ped) then
-                NPC.clear_tasks(ped,false)
+                if read("PED::IS_PED_IN_ANY_VEHICLE","h,b,b,b->b",ped,false,false,false)==false then
+                    NPC.clear_tasks(ped,false)
+                end
                 call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS","h,b->",ped,false)
                 local link=ctx.alliances and ctx.alliances[ped]
                 if link then Protection.restore(link) end
