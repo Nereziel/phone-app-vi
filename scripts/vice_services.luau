@@ -1,4 +1,4 @@
--- Vice Services v0.9 | VISE Luau
+-- Vice Services v1.0 | VISE Luau
 -- Install: copy the repository scripts/ tree into <runner>/scripts/.
 -- Requires the upstream phone_app, npc_director and world_nav modules.
 local Display = require("vcser_display")
@@ -19,14 +19,14 @@ local CONFIG = {
     -- Nil chooses a random validated private-security model. A model name or
     -- a 64-bit model key fixes the roster to that model instead.
     model = nil,
-    price = 500,
+    price = 200,
+    professional_price = 300,
+    tactical_price = 400,
     duration = 600, -- base rate period (10 minutes)
-    armor_fee = 300, -- one-time bodyguard equipment surcharge
-    rifle_fee = 500, -- one-time bodyguard equipment surcharge
     rifle_loadout = nil, -- optional independently verified rifle collection hash/name; not a weapon spec key
     armed = true, -- keep suitable personal weapons or request standard loadout
     proactive_defense = true, -- react to hostile relationships before damage
-    defend_wanted_police = true, -- false: neutral police require confirmed attack evidence
+    defend_wanted_police = false, -- false: neutral police require confirmed attack evidence
     armour_chance = 0, -- optional free standard-gear armor supplementation; premium is separate
     bodyguard_vehicle_arrival = true, -- false: pedestrian arrival only
     bodyguard_trace = true, -- temporary dispatch diagnostics in vise.log
@@ -37,7 +37,7 @@ local CONFIG = {
     chauffeur_price = 350,
     chauffeur_duration = 1200,
     show_chauffeur_blip = true,
-    backup_price = 2500,
+    backup_price = 800,
     backup_duration = 600,
     phone_input = "standard", -- standard (arrows / pad) or numpad (separate keys)
     icon_path = "icons/vice_services.png",
@@ -74,7 +74,8 @@ local bodyguard = {
     price = CONFIG.price,
     duration = CONFIG.duration,
     flex_time = true, term_default = 1,
-    armor_fee = CONFIG.armor_fee, rifle_fee = CONFIG.rifle_fee,
+    professional_price=CONFIG.professional_price, tactical_price=CONFIG.tactical_price,
+    tactical_available=CONFIG.rifle_loadout~=nil,
     begin = function(ctx) BodyguardAI.begin(ctx, CONFIG) end,
     dispatch = BodyguardAI.dispatch,
     tick = BodyguardAI.tick,
@@ -264,13 +265,10 @@ local function rebuild()
                 table.insert(rows,{kind="info",label="One visit"})
             end
             if service.id=="bodyguard" then
-                table.insert(rows,{kind="choice",label="Equipment",choices=Order.gear_labels,value=gear_index,
+                table.insert(rows,{kind="choice",label="Equipment",choices=Order.available_packages(service),value=gear_index,
                     on_change=function(v) gear_index=v; dirty=true end})
-                if quote and quote.gear and quote.gear.surcharge>0 then
-                    table.insert(rows,{kind="info",label="Gear fee: $"..quote.gear.surcharge})
-                end
-                if quote and quote.gear and quote.gear.rifle then
-                    table.insert(rows,{kind="info",label="* Rifle subject to availability"})
+                if quote and quote.gear then
+                    table.insert(rows,{kind="info",label=quote.gear.label=="Standard" and "Basic protection" or "Enhanced protection"})
                 end
                 if not outside then table.insert(rows,{kind="info",label="Indoor arrival: on foot"}) end
             elseif service.transports then
@@ -392,7 +390,7 @@ local function rebuild()
                     focus_id = s.id; page = "detail"
                 else
                     selected_service = s; transport_index = s.options_default or 1
-                    term_index=s.term_default or 1; gear_index=1; page = "confirm"
+                    term_index=s.term_default or 1; gear_index=s.id=="bodyguard" and 2 or 1; page = "confirm"
                 end
                 dirty = true
             end))
