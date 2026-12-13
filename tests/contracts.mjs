@@ -131,7 +131,7 @@ local cast={release=function(_,h)released[h]=true end,
     spawn_async=function(_,opts,cb)
         queued=cb
         freshPosition={x=opts.x,y=opts.y,z=opts.z}
-        assert((opts.x-100)^2+(opts.y-200)^2>=32^2,"replacement starts outside immediate area")
+        assert((opts.x-100)^2+(opts.y-200)^2>=50^2,"replacement starts outside immediate area")
     end,
     tick=function()if queued then local cb=queued;queued=nil;cb(fresh,nil)end end}
 local noop=function()end
@@ -202,7 +202,7 @@ local function scenario(capacity,occupied,cancel)
             if n=="STREAMING::IS_MODEL_A_PED" or n=="STREAMING::IS_MODEL_A_VEHICLE" or n=="STREAMING::HAS_MODEL_LOADED" then return true end
             if n=="VISE::_CREATE_VEHICLE" then
                 requests+=1;carModel=a;pending={x=b,y=c,z=d}
-                assert(distance(pending,center)>=32 and interior(pending)==0,"distant outdoor vehicle")
+                assert(distance(pending,center)>=50 and distance(pending,center)<=150 and interior(pending)==0,"distant outdoor vehicle")
                 return 1
             end
             if n=="VEHICLE::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS" then return capacity end
@@ -216,6 +216,7 @@ local function scenario(capacity,occupied,cancel)
             if n=="PED::GET_VEHICLE_PED_IS_USING" then return seatFor[a]~=nil and car or zero end
             if n=="TASK::TASK_VEHICLE_DRIVE_TO_COORD" then
                 assert(a==seated[-1] and b==car and seated[0] and seated[1] and seated[2],"all four seated before driving")
+                assert(f>=17 and f<=22,"brisk approach cruise speed")
                 drives+=1;carGoal={x=c,y=d,z=e};assert(interior(carGoal)==0 and distance(carGoal,coords[car])>=12,"drive to distinct outdoor destination")
                 carSpeed=8;return
             end
@@ -237,7 +238,7 @@ local function scenario(capacity,occupied,cancel)
         spawns+=1
         local ped=string.rep(string.char(64+spawns),16)
         coords[ped]={x=opts.x,y=opts.y,z=opts.z}
-        assert(interior(coords[ped])==0 and distance(coords[ped],coords[car])<=9,"spawn beside vehicle")
+        assert(interior(coords[ped])==0 and distance(coords[ped],coords[car])<=9 and distance(coords[ped],center)>=50,"spawn beside distant vehicle")
         queued={cb=cb,ped=ped}
     end,tick=function()
         if queued then local q=queued;queued=nil;q.cb(q.ped,nil) end
@@ -290,4 +291,68 @@ scenario(3,false,false)
 scenario(2,false,false)
 scenario(3,true,false)
 scenario(3,false,true)
+`)
+
+await run("Owner loss drains accepted work without activation or replacement",`
+local Contract=(function()
+${mod("contract")}
+end)()
+local function require(k)assert(k=="vcser_contract");return Contract end
+local Manager=(function()
+${mod("service_manager")}
+end)()
+local owner="customer"
+local live=owner
+local paid,stopped,cleared,drained,dispatched,ticked,started=0,0,0,0,0,0,0
+local function noop()end
+local manager=Manager.new({
+    player=function()return live end,bridge={ready=function()return true end},
+    payments={can_charge=function()return true,10000 end,charge=function()paid+=1;return true,10000 end},
+    markers={clear=function()cleared+=1 end},notice=noop,log=noop,on_balance=noop,on_open=noop,on_finish=noop})
+local service={id="bodyguard",label="Bodyguard",begin=function()started+=1 end,
+    dispatch=function()dispatched+=1;return true end,
+    tick=function()ticked+=1;return "Bodyguard lost","confirmed_dead" end,
+    stop=function()stopped+=1 end,
+    drain=function(ctx,dt)
+        assert(ctx.cancelled,"abort must prohibit new requests")
+        drained+=1;return drained>=2
+    end}
+local ctx=assert(manager:request(service,{price=200,duration=600}))
+live=nil
+manager:advance(ctx,.5)
+assert(ctx.state=="ending" and drained==1 and cleared>=1 and paid==0 and dispatched==0,"death must drain accepted work")
+live="respawned"
+assert(not manager:request({id="backup",label="Backup",begin=noop},{price=800,duration=600}),"cleanup retains lease across respawn")
+manager:advance(ctx,.5)
+assert(ctx.state=="ended" and stopped==1 and not manager.orders.bodyguard and paid==0 and dispatched==0)
+live=owner
+local active=assert(manager:request(service,{price=200,duration=600}))
+manager:advance(active,.5)
+assert(active.state=="active" and paid==1)
+live=nil
+manager:advance(active,.5)
+assert(ticked==0 and paid==1 and started==2,"no replacement after death")
+manager:advance(active,.5)
+assert(not manager.orders.bodyguard and stopped==2)
+`)
+await run("Cleanup never submits an unaccepted pedestrian spawn",`
+local released={}
+local NPC={release_model=function(model)table.insert(released,model)end}
+local function require(k)assert(k=="npc_director");return NPC end
+local Cleanup=(function()
+${fs.existsSync("scripts/lib/vcser_cleanup.luau")?mod("cleanup"):"return {}"}
+end)()
+local advanced=0
+local cast={_pending={{stage="request_model",hash64="not submitted"},{stage="wait_ped",hash64="submitted"}}}
+function cast:pending_count()return #self._pending end
+function cast:tick(dt)
+    assert(#self._pending==1 and self._pending[1].stage=="wait_ped")
+    advanced+=1
+    if advanced==2 then self._pending={} end
+end
+assert(type(Cleanup.drain_cast)=="function","missing pending spawn cleanup")
+assert(not Cleanup.drain_cast(cast,.5))
+assert(#released==1 and released[1]=="not submitted" and advanced==1)
+assert(Cleanup.drain_cast(cast,.5) and advanced==2)
+assert(Cleanup.drain_cast(cast,.5) and advanced==2)
 `)

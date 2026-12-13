@@ -15,6 +15,7 @@ end
 local interior,point,offset=12,building,0
 local guardInterior,blocked,roadOffset=nil,false,0
 local spawned,vehicles,added,removed=nil,0,0,0
+local vehiclePoint
 local function call(name,sig,x,y,z,v,h)
     if name=="INTERIOR::GET_INTERIOR_FROM_ENTITY" then return x==guard and guardInterior or interior end
     if name=="PED::GET_CLOSEST_PED" then return blocked end
@@ -25,7 +26,7 @@ local function call(name,sig,x,y,z,v,h)
     if name:find("CLOSEST_VEHICLE_NODE") then
         buffer.writef32(v,0,x);buffer.writef32(v,4,y);buffer.writef32(v,8,z+roadOffset);return true
     end
-    if name:find("CREATE_VEHICLE") then vehicles+=1;return 1 end
+    if name:find("CREATE_VEHICLE") then vehicles+=1;vehiclePoint={x=y,y=z,z=v};return 1 end
     return false
 end
 local vise={native={call=call,handle_valid=function()return true end},log=print}
@@ -49,12 +50,13 @@ end
 local c=order()
 assert(spawned and not spawned.snap_ground and c.actual_transport=="On foot","indoor car request")
 local function distanceFromPlayer(p)return math.sqrt((p.x-100)^2+(p.y-200)^2) end
-assert(distanceFromPlayer(spawned)>=32 and building(spawned.x,spawned.y,spawned.z)==0,"indoor guard must start remotely outdoors")
+assert(distanceFromPlayer(spawned)>=50 and distanceFromPlayer(spawned)<=150 and building(spawned.x,spawned.y,spawned.z)==0,"indoor guard must start remotely outdoors")
 local b={owner=owner};backup.begin(b,{})
 assert(not b.failure and b.zone_interior==12 and #b.posts==4,"indoor backup")
 for _,p in ipairs(b.posts) do assert(building(p.x,p.y,p.z)==12 and math.abs(p.z-30)<=1.8) end
 spawned=nil;backup.dispatch(b,.5)
 assert(vehicles==1 and not spawned,"backup must request vehicle before spawning team")
+assert(distanceFromPlayer(vehiclePoint)>=50 and distanceFromPlayer(vehiclePoint)<=150,"Backup vehicle minimum distance")
 vehicles=0
 added,removed=0,0
 local loc=mods.vcser_location
@@ -66,8 +68,10 @@ interior=nil;c=order();assert(c.failure and not spawned);interior=12
 point=13;c=order();assert(c.failure and not spawned,"different interior")
 point=12;offset=3;c=order();assert(c.failure and not spawned,"no outdoor approach")
 offset=0;interior=0;point=0;c=order();assert(c.ai=="stream_vehicle")
-interior=12;point=building;ai.dispatch(c,.3);assert(spawned and distanceFromPlayer(spawned)>=32 and vehicles==0,"entered while loading")
+interior=12;point=building;ai.dispatch(c,.3);assert(spawned and distanceFromPlayer(spawned)>=50 and distanceFromPlayer(spawned)<=150 and vehicles==0,"entered while loading")
 interior=0;point=0;c=order();ai.dispatch(c,.3);assert(vehicles==1,"outdoor vehicle")
+assert(distanceFromPlayer(vehiclePoint)>=50 and distanceFromPlayer(vehiclePoint)<=150,"bodyguard vehicle minimum distance")
+assert(c.spec.speed>=17,"bodyguard car should arrive briskly")
 roadOffset=6;c=order();assert(spawned and c.actual_transport=="On foot","road on bridge")
 assert(spawned.block_non_temp_events,"guard must ignore ambient provocations")
 local attacker=string.rep("x",16)
