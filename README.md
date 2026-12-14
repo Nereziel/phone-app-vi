@@ -2,7 +2,7 @@
 
 ![Vice Services app icon](scripts/icons/vice_services.png)
 
-Vice Services 1.0.3 is a hybrid VISE phone app and required native Windows x64 ASI. It provides personal protection, fixed-zone security, chauffeur and medical callouts.
+Vice Services 1.0.4 is a hybrid VISE phone app and required native Windows x64 ASI. It provides personal protection, fixed-zone security, chauffeur and medical callouts.
 
 ## Installation
 
@@ -10,7 +10,7 @@ Use VISE 0.5.0 on Windows x64. Download the **vice-services-windows-x64** artifa
 
 Close the runner. Extract the ZIP and run install.cmd with the runner root directory, or double-click it and enter the directory. Use install.cmd "<runner-root>" --dry-run to preview. The installer copies only Vice Services files. Manual installation: copy vice_services.asi to plugins/ and the included scripts tree to scripts/. Keep the original VISE modules and UI kit. Vice Services does not require enable_overlay.
 
-Open the in-game phone and select Vice Services. The app checks the ASI via VISE events before accepting an order. If unavailable, restart after installing both matching parts. All payments use the bank.
+Open the in-game phone and select Vice Services. The app checks protocol v2 via VISE events before accepting an order. Older ASI builds are intentionally rejected; install matching scripts and binary. If unavailable, restart after installing both matching parts. All payments use the bank.
 
 ## Medical
 
@@ -32,11 +32,11 @@ Settings in scripts/vice_services.luau include chauffeur_price, chauffeur_durati
 
 ## Protection
 
-Bodyguard and Backup share vcser_protection.luau. Both poll for damage and melee targets about every 150 ms, copy a bounded nearby-player NPC list every 450 ms when supported, and remember confirmed attackers for three seconds. Saturated/unavailable lists and remote patrol posts use bounded closest-ped probes instead. The scanner checks the attacker against the customer and service members. Aiming at a bystander alone does not count. Customer threats take priority. Patrol members cover separate sectors and assign up to two nearest responders per target, leaving other members on patrol when possible. They use ally settings without joining the follow group.
+Bodyguard and Backup share vcser_protection.luau. Both poll for damage and melee targets about every 150 ms (75 ms while known threats remain), copy a bounded nearby-player NPC list every 450 ms (300 ms during threats) when supported, and remember confirmed attackers for three seconds. Saturated/unavailable lists and remote patrol posts use bounded closest-ped probes instead. The scanner checks the attacker against the customer and service members. Aiming at a bystander alone does not count. Customer threats take priority. Patrol members cover separate sectors and assign up to two nearest responders per target, leaving other members on patrol when possible. They use ally settings without joining the follow group.
 
 Both services check the customer's immediate area about every 150 ms and cache the last wide candidate set. The proactive relationship policy can be disabled with `CONFIG.proactive_defense = false`; `CONFIG.defend_wanted_police = false` disables the wanted-level-only rule, while confirmed attacks still count. They can intervene before damage for relationship 4 within 25 m or relationship 5 within 45 m. Confirmed threats to an escort customer or guard are eligible within 60 m of either; held guards and Backup retain their fixed boundaries. Wanted-level-only police response is disabled by default (explicit opt-in). These are maximum distances for sampled NPCs, not guaranteed detection radii. The documented player-relative nearby list reaches about 50–66 m with at most 32 entries. When it is unavailable or saturated, wide scans supplement local probes with alternating cardinal/diagonal probes at 36 and 54 m around the customer. Direct attacks take priority. Backup protects the customer only while both customer and target are inside the patrol zone. Members keep patrolling and defending themselves when the customer leaves.
 
-The design draws on [Kerosene](https://github.com/ACDevkit/Kerosene/blob/HEAD/src/bodyguards.cpp) for threat memory and assignments and [WorldSmith](https://git.gtahub.st/WorldSmith/WorldSmithTrainerVI/src/branch/main/core/src/people.rs) for melee checks and target registration. Nearby probes are bounded. Check vise.log for "Vice protection v7 loaded". Task acceptance only confirms the script call. Verify the NPC response in game.
+The design draws on [Kerosene](https://github.com/ACDevkit/Kerosene/blob/HEAD/src/bodyguards.cpp) for threat memory and assignments and [WorldSmith](https://git.gtahub.st/WorldSmith/WorldSmithTrainerVI/src/branch/main/core/src/people.rs) for melee checks and target registration. Nearby probes are bounded. Check vise.log for "Vice protection v8 loaded". Task acceptance only confirms the script call. Verify the NPC response in game.
 
 ## Location and map
 
@@ -79,6 +79,10 @@ Each order randomly starts from a curated roster of eight private-security and s
 - Appearance, weapon and current armour value are shown on the order page. Unknown equipment is reported as unconfirmed.
 
 ## Protection behavior and reliability
+
+- Bodyguard defaults to the engine Buddy companion link for ordinary on-foot following. When the verified link is unavailable, the distance stops closing for 1.5 seconds, the guard panics, or regroup is required, the existing explicit movement task is used; native following resumes once close again. Set `CONFIG.native_buddy_follow = false` to use the previous scripted movement. Hold, boarding, fixed zones and dispatch remain explicitly managed. Ambient non-temporary events remain blocked to preserve controlled threat selection.
+- Both roles delegate combat and cover to the native engine, with target registration and bounded retries. A continuation that is already in combat or visibly shooting is not restarted; an unintended flee is cleared and retried on the normal task interval. This is observation-based recovery, not proof that the engine is aiming at the correct target. Injury withdrawal takes precedence; no forced seat ejection or global AI changes.
+- The required ASI applies a one-time per-package combat profile: Standard ability 1 / accuracy 55, Professional 2 / 72, Tactical 2 / 82, Backup 2 / 65. It requests use of cover, best weapon, anti-flee and no charge, disables friendly attacks and perfect accuracy, and checks accuracy and friendly-attack flag read-back. Combat ability/attributes have no independently verified getter in the pinned SDK. Any failed profile dispatch/read-back prevents activation. No infinite clips, invulnerability or edits to story actors.
 
 - An escort more than 35 m from the customer prioritizes regrouping until it is within 18 m. Boarding uses the vehicle’s reported passenger capacity instead of probing unsupported seat indices.
 - **Wait here** records the guard's current post (or the position where the guard can safely leave a vehicle). The guard defends locally and returns to the post after combat; leaving the area does not automatically end a held order. **Follow me** clears the post and resumes escort.
@@ -153,7 +157,7 @@ Upstream documentation: https://github.com/letilav0/VISE
 
 The ASI uses VISE SDK v0.5.0 public event and native APIs; no direct engine pointer writes or guessed async item tokens. The SDK can be downloaded from the official v0.5.0 release. Configure with cmake -S native -B build/native -A x64 -DVISE_DIR=<SDK config directory>, build Release and run ctest --test-dir build/native -C Release --output-on-failure. GitHub Actions verifies the SDK checksum, compiles the ASI, runs native and Luau tests, executes the SDK offline host, tests the installer and packages matching files.
 
-Offline verification is not a live playtest. See docs/testing/live-protection-checklist.md for runner acceptance. Existing async spawn matching can still confuse same-model ambient entities or leave a late creation. The ASI checks type/model and health before mutation; it cannot prove spawn request ownership. The native profile may be refused if an installed runner rejects a call, or if armor capacity is absent. In those cases the order does not activate. No verified arbitrary rifle grant or BuckMe transaction-history API is implemented. Reloading scripts ends in-session orders, and paid contracts are not persisted across reloads. Actor health/armor is enhanced once and is not restored to an exact original state when released.
+Offline verification is not a live playtest. See docs/testing/live-protection-checklist.md for runner acceptance. Existing async spawn matching can still confuse same-model ambient entities or leave a late creation. The ASI checks type/model and health before mutation; it cannot prove spawn request ownership. The native profile may be refused if an installed runner rejects a call, or if armor capacity is absent. In those cases the order does not activate. No verified arbitrary rifle grant or BuckMe transaction-history API is implemented. Reloading scripts ends in-session orders, and paid contracts are not persisted across reloads. Actor health/armor and combat profiles are applied once and are not restored to an exact original state when released; the engine owns released actors. Native Buddy behavior, autonomous cover and anti-panic settings require live verification, especially explicit injury withdrawal.
 
 ## Owner loss and cleanup
 

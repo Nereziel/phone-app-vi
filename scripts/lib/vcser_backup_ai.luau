@@ -451,11 +451,12 @@ function Backup.tick(ctx,dt)
                 end
                 returning=returning+1
             elseif target then
+                local continuing=target==m.target and m.task=="defend" and not m.retryAt
                 if target~=m.target then
                     if m.target then stop_task(m) end
                     m.task=nil
                 end
-                if set_task(m,"defend",1.2,function() return Protection.engage(ctx,m.ped,target) end) then
+                if set_task(m,"defend",1.2,function() return Protection.engage(ctx,m.ped,target,continuing) end) then
                     m.target=target
                     assignments[target]=(assignments[target] or 0)+1
                     fighting=fighting+1

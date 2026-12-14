@@ -16,7 +16,10 @@ constexpr uint64_t EXISTS=0xD1F0E9882BD42914ULL, IS_PED=0xD225B15A307E896EULL,
  SET_MAX=0xB0CBE62C0A09C873ULL, SET_HP=0x742054EA53D89812ULL,
  DEAD=0x7736AFC7CCE82124ULL, PLAYER=0x6471F11FF69D8A77ULL,
  MAX_ARMOR=0x9B2B5774602469A3ULL, ARMOR=0x8A0D044446E8FB87ULL,
- SET_ARMOR=0xD4074D363491668FULL;
+ SET_ARMOR=0xD4074D363491668FULL,
+ SET_COMBAT_ATTR=0xF86A1FE660886B8CULL, SET_ABILITY=0xC94D0257389DD3F2ULL,
+ SET_ACCURACY=0xE2B62149851047A3ULL, GET_ACCURACY=0x1343F329C80B52A9ULL,
+ SET_CONFIG=0x40BE3B9CE6EC01B3ULL, GET_CONFIG=0x376D4AEC811ACEE7ULL;
 
 vise_str_view_t view(std::string_view s){return {s.data(),s.size()};}
 std::string_view str(vise_str_view_t s){return s.data?std::string_view(s.data,s.len):std::string_view{};}
@@ -51,6 +54,31 @@ bool actor_valid(const Request& r){
        scalar(MODEL,{a.lo,a.hi})!=r.model)return false;
     auto p=invoke(PLAYER,{});
     return p&&p->return_count>=2&&(p->returns[0]!=a.lo||p->returns[1]!=a.hi);
+}
+// Public native ABI from the pinned SDK research; no memory writes or model
+// swaps. Let the engine choose cover and combat animations. Never enable
+// perfect accuracy, infinite clips, or invulnerability.
+bool configure_combat(const Request& r){
+    if(!actor_valid(r))return false;
+    const auto a=r.actor;
+    const auto p=combat_profile(r.package);
+    if(!invoke(SET_CONFIG,{a.lo,a.hi,33,0})||boolean(GET_CONFIG,{a.lo,a.hi,33})!=false)return false;
+    constexpr std::array<std::pair<uint32_t,bool>,7> attrs{{
+        {6,true},   // AlwaysEquipBestWeapon
+        {7,true},   // AlwaysFight (scripted injury withdrawal still takes precedence)
+        {8,false},  // AlwaysFlee
+        {16,false}, // CanCharge
+        {43,true},  // DisableFleeFromCombat
+        {79,false}, // PerfectAccuracy
+        {102,true}  // UseCover
+    }};
+    for(auto [id,on]:attrs)if(!invoke(SET_COMBAT_ATTR,{a.lo,a.hi,id,on?1ULL:0ULL}))return false;
+    if(!invoke(SET_ABILITY,{a.lo,a.hi,uint32_t(p.ability)})||
+       !invoke(SET_ACCURACY,{a.lo,a.hi,uint32_t(p.accuracy)}))return false;
+    auto accuracy=integer(GET_ACCURACY,{a.lo,a.hi});
+    // Native float-to-int conversion can truncate by one. Other combat
+    // attribute/ability setters lack a verified getter in this SDK.
+    return accuracy&&std::abs(*accuracy-p.accuracy)<=1&&actor_valid(r);
 }
 struct Result{std::string_view status;int max{},hp{};bool armor{};};
 Result apply(const Request& r){
@@ -94,6 +122,7 @@ Result apply(const Request& r){
     auto actual=integer(MAX_HP,{a.lo,a.hi}),current=integer(HEALTH,{a.lo,a.hi});
     if(!actual||!current||*actual!=wanted||*current!=new_hp||!actor_valid(r)||(premium(r.package)&&!armor_ok))
         return {"uncertain",actual.value_or(0),current.value_or(0),armor_ok};
+    if(!configure_combat(r))return {"uncertain",*actual,*current,armor_ok};
     return {"ok",*actual,*current,armor_ok};
 }
 void emit(std::string_view name,std::string payload){
@@ -101,17 +130,17 @@ void emit(std::string_view name,std::string payload){
     host->emit_event(host->ctx,view(name),view(payload),VISE_EVENT_EMIT_DEFERRED);
 }
 void reply(const Request& r,Result result){
-    emit("vcser:profile_reply","1|"+r.nonce+"|"+std::to_string(r.id)+"|"+std::string(result.status)+"|"+
+    emit("vcser:profile_reply","2|"+r.nonce+"|"+std::to_string(r.id)+"|"+std::string(result.status)+"|"+
         std::to_string(result.max)+"|"+std::to_string(result.hp)+"|"+(result.armor?"1":"0"));
 }
 void VISE_CALL on_event(void*,vise_str_view_t name,vise_str_view_t payload){
     try{
         if(str(name)=="vcser:hello"){
             auto n=parse_hello(str(payload));if(n&&session.hello(*n))
-                emit("vcser:hello_reply","1|"+*n+"|"+(capability("natives")?"ok":"unavailable"));
+                emit("vcser:hello_reply","2|"+*n+"|"+(capability("natives")?"ok":"unavailable"));
         }else if(str(name)=="vcser:cancel"){
             auto f=fields<3>(str(payload));unsigned id=0;
-            if(f&&(*f)[0]=="1"&&number((*f)[2],id))session.cancel((*f)[1],id);
+            if(f&&(*f)[0]=="2"&&number((*f)[2],id))session.cancel((*f)[1],id);
         }else if(str(name)=="vcser:profile"){
             auto r=parse_profile(str(payload));
             // Duplicate/stale or saturated requests are ignored: a timeout is
@@ -139,7 +168,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
     if(s!=VISE_OK){api->unsubscribe_event(api->ctx,profile_sub);api->unsubscribe_event(api->ctx,hello_sub);host=nullptr;return s;}
     s=api->register_tick(api->ctx,on_tick,nullptr,&tick);
     if(s!=VISE_OK){api->unsubscribe_event(api->ctx,cancel_sub);api->unsubscribe_event(api->ctx,profile_sub);api->unsubscribe_event(api->ctx,hello_sub);host=nullptr;return s;}
-    *info={sizeof(*info),VISE_ABI_MAJOR,VISE_ABI_MINOR,view("Vice Services"),view("1.0.0"),view("Vice Services")};
+    *info={sizeof(*info),VISE_ABI_MAJOR,VISE_ABI_MINOR,view("Vice Services"),view("1.0.4"),view("Vice Services")};
     log(VISE_LOG_INFO,"Vice Services ASI initialized");
     return VISE_OK;
 }

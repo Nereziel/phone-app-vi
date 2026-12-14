@@ -81,7 +81,8 @@ function Protection.poll(ctx,dt)
     end
     s.now+=dt
     if s.now<s.nextCheck then return false end
-    s.nextCheck=s.now+0.15
+    -- Higher sampling cadence while a known threat is present; idle stays cheap.
+    s.nextCheck=s.now+(next(s.foes) and 0.075 or 0.15)
     ctx.party=read("PED::GET_PED_GROUP_INDEX","h->h",ctx.owner)
     local urgent=false
     local function sample(v)
@@ -108,7 +109,7 @@ function Protection.poll(ctx,dt)
     end
     s.wide=urgent or s.now>=s.nextArea
     if s.wide then
-        s.nextArea=s.now+0.45
+        s.nextArea=s.now+(next(s.foes) and 0.30 or 0.45)
         return true
     end
     return ctx.proactive==true or next(s.foes)~=nil
@@ -242,9 +243,16 @@ function Protection.pick(enemies,p,previous,assigned)
     if target then return target.ped,target.rank end
 end
 
-function Protection.engage(ctx,ped,h)
+function Protection.engage(ctx,ped,h,continuing)
     if not live(ped) or not eligible(ctx,h) then return false end
-    if read("PED::IS_PED_IN_COMBAT","h,h->b",ped,h)==true then return true end
+    local fleeing=read("PED::IS_PED_FLEEING","h->b",ped)==true
+    -- Some engine builds report false for combat while the actor is firing.
+    -- Shooting is only a continuation signal, never proof of a NEW target.
+    -- Respect native aiming, cover, movement and reload rather than restart
+    -- the task every scan. The role scheduler bounds retries for idle actors.
+    if not fleeing and (read("PED::IS_PED_IN_COMBAT","h,h->b",ped,h)==true
+        or (continuing and read("PED::IS_PED_SHOOTING","h->b",ped)==true)) then return true end
+    if fleeing then NPC.clear_tasks(ped,false) end
     local registered=pcall(vise.native.call,"PED::REGISTER_TARGET","h,h,b->",ped,h,true)
     local accepted=NPC.set_combat_target(ped,h,{combat_flags=0,threat_response=0})
     vise.log("Vice protection: "..(ctx.center and "backup" or "guard").." register="..tostring(registered).." task="..tostring(accepted))
@@ -319,5 +327,5 @@ function Protection.restore(ctx)
         call("PED::SET_PED_RELATIONSHIP_GROUP_HASH","h,u32->",ctx.ped,ctx.original_group)
     end
 end
-vise.log("Vice protection v7 loaded")
+vise.log("Vice protection v8 loaded")
 return Protection

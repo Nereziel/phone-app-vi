@@ -1,4 +1,4 @@
--- Vice Services v1.0.3 | VISE Luau
+-- Vice Services v1.0.4 | VISE Luau
 -- Install: copy the repository scripts/ tree into <runner>/scripts/.
 -- Requires the upstream phone_app, npc_director and world_nav modules.
 local Display = require("vcser_display")
@@ -29,6 +29,7 @@ local CONFIG = {
     duration = 600, -- base rate period (10 minutes)
     rifle_loadout = nil, -- optional independently verified rifle collection hash/name; not a weapon spec key
     armed = true, -- keep suitable personal weapons or request standard loadout
+    native_buddy_follow = true, -- use engine companion movement with bounded scripted fallback
     proactive_defense = true, -- react to hostile relationships before damage
     defend_wanted_police = false, -- false: neutral police require confirmed attack evidence
     armour_chance = 0, -- optional free standard-gear armor supplementation; premium is separate

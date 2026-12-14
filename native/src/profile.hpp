@@ -36,12 +36,12 @@ template<size_t N> inline std::optional<std::array<std::string_view,N>> fields(s
     return a;
 }
 inline std::optional<std::string> parse_hello(std::string_view s){
-    auto f=fields<2>(s);if(!f||(*f)[0]!="1"||!valid_nonce((*f)[1])) return {};
+    auto f=fields<2>(s);if(!f||(*f)[0]!="2"||!valid_nonce((*f)[1])) return {};
     return std::string((*f)[1]);
 }
 inline std::optional<Request> parse_profile(std::string_view s){
     auto f=fields<8>(s);
-    if(!f || (*f)[0]!="1" || !valid_nonce((*f)[1])) return {};
+    if(!f || (*f)[0]!="2" || !valid_nonce((*f)[1])) return {};
     Request r; r.nonce=(*f)[1];
     if(!number((*f)[2],r.id)||!r.id||r.id>1000000000U) return {};
     auto h=(*f)[3], m=(*f)[4];
@@ -73,6 +73,16 @@ inline int target_health(int hp,int old_max,int new_max){
 }
 inline bool premium(Package p){return p==Package::professional||p==Package::tactical;}
 inline float armor_fraction(Package p){return premium(p)?0.9f:p==Package::backup?0.6f:0.5f;}
+struct CombatProfile {int ability,accuracy;};
+inline constexpr CombatProfile combat_profile(Package p){
+    switch(p){
+        case Package::standard:return {1,55};
+        case Package::professional:return {2,72};
+        case Package::tactical:return {2,82};
+        case Package::backup:return {2,65};
+    }
+    return {1,55};
+}
 class Session {
     std::string nonce_;
     unsigned last_{};

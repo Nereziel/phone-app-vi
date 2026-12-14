@@ -89,6 +89,7 @@ local sample=0
 local hpNow,source,inFight=100,nil,true
 local incoming=false
 local wanted,cop,attitude,busy=0,false,3,false
+local shooting,fleeing,followCalls=false,false,0
 local ownerOutside,edge=false,false
 local guardX,customerX,returnX=nil,nil,nil
 local attackerX,geometricProbe=nil,false
@@ -119,6 +120,9 @@ vise.native.call=function(n,s,a,b,x,y,z,out1,out2,...)
     if n=="PED::_IS_PED_A_COP" then return cop and a==attacker end
     if n=="PED::GET_RELATIONSHIP_BETWEEN_PEDS" and a==attacker and b==owner then return attitude end
     if n=="PED::IS_PED_IN_COMBAT" and a==guard and b==attacker then return busy end
+    if n=="PED::IS_PED_SHOOTING" then return a==guard and shooting end
+    if n=="PED::IS_PED_FLEEING" then return a==guard and fleeing end
+    if n=="TASK::TASK_FOLLOW_TO_OFFSET_OF_ENTITY" and a==guard then followCalls+=1;return true end
     if n=="PED::REGISTER_TARGET" then registered=b end
     if n=="ENTITY::GET_ENTITY_COORDS" and outside and a==attacker then return 160,200,30 end
     if n=="ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ANY_PED" then return a==owner and hitFlag end
@@ -174,6 +178,8 @@ assert(target==attacker and registered==attacker,"prioritize owner over guard")
 inFight=false;c.last_target=owner;target=nil;sample=0;candidates={owner,ally,alias}
 ai.tick(c,5)
 ai.tick(c,.6);assert(not target and not c.last_target and joined,"resume party after danger")
+assert(c.ai=="native_follow","linked guard uses native follow when close")
+local followBefore=followCalls;ai.tick(c,.6);ai.tick(c,.6);assert(followCalls==followBefore,"no redundant explicit follow")
 ai.set_mode(c,"hold");assert(not joined and not mode and not buddy and pairBlock)
 assert(c.hold_point and c.hold_point.x==100,"remember hold position")
 guardX=110;customerX=400;returnX=nil;sample=0
@@ -203,7 +209,9 @@ cop=false;attitude=4;sample=0
 ai.tick(c,.16);assert(target==attacker,"unfriendly before first hit")
 target=nil;attitude=5;ai.tick(c,1.3);assert(target==attacker,"retry stalled defense")
 target=nil;busy=true;ai.tick(c,1.3);assert(not target,"do not restart active defense")
-busy=false;attitude=3;ai.tick(c,.16);assert(not c.last_target,"neutral again")
+busy=false;shooting=true;ai.tick(c,1.3);assert(not target,"shooting guard keeps native combat task")
+shooting=false;fleeing=true;local panicClear=clears;ai.tick(c,1.3);assert(target==attacker and clears==panicClear+1,"panic recovery once per retry")
+fleeing=false;target=nil;attitude=3;ai.tick(c,.16);assert(not c.last_target,"neutral again")
 -- Test evidence-specific limits and the geometry of the distant fallback.
 local protection=mods.vcser_protection
 local function threat_at(x,relation,fighting)

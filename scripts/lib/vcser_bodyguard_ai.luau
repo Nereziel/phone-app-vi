@@ -415,6 +415,7 @@ function AI.begin(ctx,config)
     ctx.rifle_loadout=config.rifle_loadout
     ctx.armour_chance=math.clamp(tonumber(config.armour_chance) or 0.6,0,1)
     ctx.mode="follow"
+    ctx.prefer_buddy=config.native_buddy_follow~=false
     ctx.proactive=config.proactive_defense~=false
     ctx.defend_wanted_police=config.defend_wanted_police~=false
     ctx.cast=NPC.Director.new({default_cleanup_mode="release",auto_cleanup_on_unload=false,
@@ -482,6 +483,8 @@ end
 -- Only remove links installed for this order, never clear the player's buddy list.
 local function set_buddy(ctx,enabled)
     if not enabled then
+        ctx.buddy_linked=false
+        Runtime.reset_buddy(ctx)
         if ctx.buddyMode then
             call("PED::_SET_ENABLE_BUDDY_MODE","h,b->",ctx.ped,false)
             ctx.buddyMode=nil
@@ -501,6 +504,7 @@ local function set_buddy(ctx,enabled)
     if not ctx.buddyMode or linked==false then
         ctx.buddyMode=call("PED::_SET_ENABLE_BUDDY_MODE","h,b->",ctx.ped,true)
     end
+    ctx.buddy_linked=linked==true and ctx.buddyMode==true
     return linked
 end
 
@@ -774,6 +778,7 @@ function AI.set_mode(ctx,mode)
     ctx.protection=nil
     ctx.lost_time=0
     ctx.regrouping=false
+    Runtime.reset_buddy(ctx)
     if mode=="hold" then
         leave_party(ctx)
         ctx.hold_point=not vehicle_of(ctx.ped) and pos(ctx.ped) or nil
@@ -841,6 +846,7 @@ function AI.tick(ctx,dt)
     if ctx.mode=="follow" then
         ctx.regrouping=d>35 or (ctx.regrouping and d>18)
         if ctx.regrouping then
+            Runtime.reset_buddy(ctx)
             if ctx.last_target then
                 NPC.clear_tasks(ctx.ped,false)
                 ctx.last_target=nil
@@ -879,6 +885,8 @@ function AI.tick(ctx,dt)
         if ctx.mode~="hold" then ctx.allied=sync_group(ctx,true) end
     end
     if t and injured then
+        Runtime.reset_buddy(ctx)
+        if ctx.ai=="protect" then NPC.clear_tasks(ctx.ped,false) end
         if t~=ctx.last_target then ctx.command_time=999 end
         ctx.last_target=t
         next_task(ctx,"retreat","Injured; retreating",function()
@@ -908,6 +916,7 @@ function AI.tick(ctx,dt)
         return
     end
     if t then
+        Runtime.reset_buddy(ctx)
         local changed=t~=ctx.last_target
         ctx.last_target=t
         if changed then
@@ -920,7 +929,7 @@ function AI.tick(ctx,dt)
                 and read("WEAPON::_GET_PED_CURRENT_HELD_WEAPON","h->u32",ctx.ped)~=ctx.rifle_key then
                 call("WEAPON::SET_CURRENT_PED_WEAPON","h,u32,b,i32,b,b,i32->",ctx.ped,ctx.rifle_key,true,0,false,false,0)
             end
-            return Protection.engage(ctx,ctx.ped,t)
+            return Protection.engage(ctx,ctx.ped,t,not changed and ctx.ai=="protect" and not ctx.retryAt)
         end,1.2)
         return
     end
@@ -952,10 +961,25 @@ function AI.tick(ctx,dt)
             end,2)
         end
     else
-        local fast=d>5 or (ctx.ai=="catch_up" and d>3)
-        next_task(ctx,fast and "catch_up" or "follow",fast and "Catching up" or "Following you",function()
-            return follow(ctx.ped,ctx.owner,fast)
-        end,fast and 3 or 8)
+        -- Buddy/group AI owns ordinary on-foot following. Explicit movement is
+        -- a bounded fallback when the native link is absent or not progressing.
+        -- Do not unblock ambient events: the threat policy remains authoritative.
+        local fleeing=read("PED::IS_PED_FLEEING","h->b",ctx.ped)==true
+        if not v and ctx.prefer_buddy~=false and Runtime.buddy_follow(ctx,d,elapsed,ctx.buddy_linked,fleeing) then
+            if ctx.ai~="native_follow" then
+                if ctx.ai=="follow" or ctx.ai=="catch_up" or ctx.ai=="regroup" or ctx.ai=="board" then
+                    NPC.clear_tasks(ctx.ped,false)
+                end
+                ctx.retryAt=nil
+                state(ctx,"native_follow","Following you (Buddy AI)")
+            end
+        else
+            local fast=d>5 or (ctx.ai=="catch_up" and d>3)
+            next_task(ctx,fast and "catch_up" or "follow",fast and "Catching up" or "Following you",function()
+                if fleeing then NPC.clear_tasks(ctx.ped,false) end
+                return follow(ctx.ped,ctx.owner,fast)
+            end,fast and 3 or 8)
+        end
     end
 end
 

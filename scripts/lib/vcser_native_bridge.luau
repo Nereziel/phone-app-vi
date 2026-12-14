@@ -20,12 +20,12 @@ function Bridge.new(events,nonce)
     end
     on("vcser:hello_reply",function(payload)
         if type(payload)~="string" then return end
-        local n,status=string.match(payload,"^1|(%x+)|(%a+)$")
+        local n,status=string.match(payload,"^2|(%x+)|(%a+)$")
         if n==self.nonce then self.lastHello=status=="ok" and self.now or nil end
     end)
     on("vcser:profile_reply",function(payload)
         if type(payload)~="string" or #payload>256 then return end
-        local n,i,status,m,h,a=string.match(payload,"^1|(%x+)|(%d+)|(%a+)|(%d+)|(%d+)|([01])$")
+        local n,i,status,m,h,a=string.match(payload,"^2|(%x+)|(%d+)|(%a+)|(%d+)|(%d+)|([01])$")
         local id=tonumber(i)
         local req=id and self.pending[id]
         if n~=self.nonce or not req or req.result or self.now-req.at>2 then return end
@@ -46,7 +46,7 @@ function Bridge:tick(dt)
     self.now+=math.clamp(tonumber(dt) or 0,0,60)
     if self.now>=self.nextHello then
         self.nextHello=self.now+1
-        self:emit("vcser:hello","1|"..self.nonce)
+        self:emit("vcser:hello","2|"..self.nonce)
     end
 end
 function Bridge:ready()
@@ -72,7 +72,7 @@ end
 function Bridge:cancel(id)
     if not id or not self.pending[id] then return end
     self.pending[id]=nil
-    self:emit("vcser:cancel","1|"..self.nonce.."|"..tostring(id))
+    self:emit("vcser:cancel","2|"..self.nonce.."|"..tostring(id))
 end
 function Bridge:poll(id)
     local req=self.pending[id]
