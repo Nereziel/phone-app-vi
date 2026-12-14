@@ -155,6 +155,7 @@ mods.vcser_location=(function() ${mod("location")} end)()
 local loc=mods.vcser_location
 loc.of=function()return 0 end;loc.at=function()return 0 end
 mods.vcser_road=(function() ${mod("road")} end)()
+${fs.existsSync("scripts/lib/vcser_driving.luau")?"mods.vcser_driving=(function()"+mod("driving")+" end)()":""}
 ${fs.existsSync("scripts/lib/vcser_arrival.luau")?"mods.vcser_arrival=(function()"+mod("arrival")+" end)()":""}
 mods.vcser_actor=(function() ${mod("actor")} end)()
 mods.vcser_ai_policy=(function() ${mod("ai_policy")} end)()
@@ -207,6 +208,7 @@ local function scenario(capacity,occupied,cancel,death,blocked)
             if n=="ENTITY::GET_ENTITY_COORDS" then local q=pos(a);return q.x,q.y,q.z end
             if n=="ENTITY::GET_ENTITY_MODEL" then return a==car and carModel or "0x0000000000000001" end
             if n=="ENTITY::GET_ENTITY_SPEED" then return carSpeed end
+            if n=="VEHICLE::GET_VEHICLE_ESTIMATED_MAX_SPEED" then assert(a==car and s=="h->f32");return 48 end
             if n=="INTERIOR::GET_INTERIOR_FROM_ENTITY" then return interior(pos(a)) end
             if n=="INTERIOR::GET_INTERIOR_AT_COORDS" then return interior({x=a,y=b,z=c}) end
             if n=="PATH::_FIND_CLOSEST_NAVMESH_POINT" then return a,b,c end
@@ -231,8 +233,9 @@ local function scenario(capacity,occupied,cancel,death,blocked)
             if n=="PED::GET_VEHICLE_PED_IS_USING" then return seatFor[a]~=nil and car or zero end
             if n=="TASK::TASK_VEHICLE_DRIVE_TO_COORD" then
                 assert(a==seated[-1] and b==car and seated[0] and seated[1] and seated[2],"all four seated before driving")
-                if drives==0 or blocked=="drive" then assert(f>=17 and f<=22,"brisk approach cruise speed")
-                else assert(f>=7 and f<=10,"slow approach before parking");slowed=true end
+                if drives==0 or blocked=="drive" then assert(f==48,"request actual SUV estimated maximum speed")
+                else assert(f==9,"slow approach before parking");slowed=true end
+                assert(h==0x180083,"response stops for cars, pedestrians and lights, allows shortcuts and lane changes")
                 drives+=1;carGoal={x=c,y=d,z=e};assert(interior(carGoal)==0 and distance(carGoal,coords[car])>=12,"drive to distinct outdoor destination")
                 carSpeed=blocked=="drive" and 0 or 8;return
             end
@@ -269,7 +272,7 @@ local function scenario(capacity,occupied,cancel,death,blocked)
             copy=function()return coords[car] and {car} or {},false end},
         vcser_protection={align=function()return true end,poll=function()return false end,restore=noop}}
     local function require(k)return assert(mods[k],k)end
-    ${["location","vehicle_spawn","road","arrival","actor","ai_policy","ai_runtime","team_transport","cleanup"].map(n=>fs.existsSync("scripts/lib/vcser_"+n+".luau")?"mods.vcser_"+n+"=(function()"+mod(n)+" end)()":"").join("\n")}
+    ${["location","vehicle_spawn","road","arrival","actor","ai_policy","ai_runtime","driving","team_transport","cleanup"].map(n=>fs.existsSync("scripts/lib/vcser_"+n+".luau")?"mods.vcser_"+n+"=(function()"+mod(n)+" end)()":"").join("\n")}
     local Backup=(function() ${mod("backup_ai")} end)()
     local ctx={owner=owner,transport="60 m"}
     Backup.begin(ctx,{})
@@ -560,4 +563,27 @@ Protection.poll(c,.5)
 calls={}
 local fresh=Protection.scan(c)
 assert(#fresh==1 and fresh[1].ped==attacker and calls["PED::GET_MELEE_TARGET_FOR_PED"]==32,"next tick re-reads observations")
+`)
+
+await run("Native vehicle maximum and approach hysteresis",`
+local result=48
+local vise={native={call=function(n,s,h)
+    assert(n=="VEHICLE::GET_VEHICLE_ESTIMATED_MAX_SPEED" and s=="h->f32" and h=="vehicle")
+    if result=="error" then error("native unavailable") end
+    return result
+end}}
+local Driving=(function()
+${mod("driving")}
+end)()
+assert(Driving.maximum("vehicle",18)==48)
+for _,v in ipairs({0,-1,math.huge,0/0,200,false,"error"}) do result=v;assert(Driving.maximum("vehicle",18)==18) end
+result=nil;assert(Driving.maximum("vehicle",5)==5)
+result=5;assert(Driving.maximum("vehicle",18)==5)
+assert(Driving.target(48,0)==48 and Driving.target(48,1)==18 and Driving.target(48,2)==9)
+assert(Driving.target(5,1)==5 and Driving.target(5,2)==5)
+assert(Driving.approach(100,nil,false)==0 and Driving.approach(55,0,false)==1)
+assert(Driving.approach(60,1,false)==1 and Driving.approach(64,1,false)==0)
+assert(Driving.approach(28,1,false)==2 and Driving.approach(35,2,false)==2 and Driving.approach(37,2,false)==1)
+assert(Driving.approach(50,nil,true)==0 and Driving.approach(28,0,true)==2 and Driving.approach(37,2,true)==0)
+assert(Driving.flags("Relaxed")==0x83 and Driving.flags("Normal")==0x100083 and Driving.flags("Express")==0x180083 and Driving.flags("Response")==0x180083)
 `)

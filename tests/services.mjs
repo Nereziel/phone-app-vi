@@ -38,7 +38,7 @@ local mods={
     world_nav={add_entity_blip=function(p,opts)added+=1;return added end,add_radius_blip=function()added+=1;return added end,remove_blip=function(id)removed+=1 end},
 }
 local function require(k)return assert(mods[k],k)end
-${["location","markers","road","nearby","protection","equipment","order","actor","ai_policy","ai_runtime","arrival","team_transport","cleanup"].map(n=>fs.existsSync("scripts/lib/vcser_"+n+".luau")?"mods.vcser_"+n+"=(function()\n"+mod(n)+"\nend)()":"").join("\n")}
+${["location","markers","road","nearby","protection","equipment","order","actor","ai_policy","ai_runtime","arrival","driving","team_transport","cleanup"].map(n=>fs.existsSync("scripts/lib/vcser_"+n+".luau")?"mods.vcser_"+n+"=(function()\n"+mod(n)+"\nend)()":"").join("\n")}
 local ai=(function() ${mod("bodyguard_ai")} end)()
 local backup=(function() ${mod("backup_ai")} end)()
 local function order()
@@ -346,7 +346,19 @@ local speed,waypoint,drives,brakes,entries,leaves=0,300,0,0,0,0
 local capacity=2
 local boardRequests=0
 local ownerX=100
-local function carCall(name,sig,a,b,c,d,e,...)
+local carX=100
+local routeSpeeds,routeFlags,roadQueries={}, {}, 0
+local curb=false
+local function carCall(name,sig,a,b,c,d,e,f,g,h,...)
+    if name=="ENTITY::GET_ENTITY_COORDS" and a==car then return carX,200,30 end
+    if name=="VEHICLE::GET_VEHICLE_ESTIMATED_MAX_SPEED" then return 48 end
+    if name=="PATH::GET_CLOSEST_VEHICLE_NODE_WITH_HEADING" then
+        roadQueries+=1;buffer.writef32(d,0,a);buffer.writef32(d,4,b);buffer.writef32(d,8,c);buffer.writef32(e,0,0);return true
+    end
+    if name=="PATH::_GET_POSITION_BY_SIDE_OF_ROAD_USING_HEADING" then
+        if not curb then return false end
+        assert(d==0);buffer.writef32(e,0,a+3);buffer.writef32(e,4,b);buffer.writef32(e,8,c);buffer.writef32(f,0,0);return true
+    end
     if name=="ENTITY::GET_ENTITY_COORDS" and a==owner then return ownerX,200,30 end
     if name=="PED::GET_VEHICLE_PED_IS_USING" then
         for _,p in pairs(seats) do if p==a then return car end end
@@ -366,7 +378,8 @@ local function carCall(name,sig,a,b,c,d,e,...)
     if name=="MAP::IS_WAYPOINT_ACTIVE" then return waypoint~=nil end
     if name=="MAP::_GET_WAYPOINT_COORDS" then return waypoint,200,30 end
     if name=="TASK::TASK_VEHICLE_DRIVE_TO_COORD" then
-        assert(a==driver and b==car and c==(waypoint or ownerX));drives+=1
+        assert(a==driver and b==car and c==(waypoint or ownerX)+(curb and 3 or 0));drives+=1
+        table.insert(routeSpeeds,f);table.insert(routeFlags,h)
     end
     return call(name,sig,a,b,c,d,e)
 end
@@ -396,11 +409,20 @@ seats[-1]=driver;assert(not ch.dispatch(ride,.5),"no passenger")
 ch.command(ride,"board");assert(boardRequests==1)
 seats[0]=owner;assert(ch.dispatch(ride,.5))
 ch.command(ride,"drive");ch.tick(ride,.5);assert(drives==0,"wait for guard")
-seats[1]=guard;ch.tick(ride,1);assert(drives==1)
-waypoint=500;ch.tick(ride,1);assert(drives==2,"route update")
+seats[1]=guard;ch.tick(ride,1);assert(drives==1 and routeSpeeds[1]==48 and routeFlags[1]==0x100083,"vehicle-specific maximum, normal style")
+local cachedQueries=roadQueries
+ch.tick(ride,1);assert(drives==1 and roadQueries==cachedQueries,"unchanged route not recomputed")
+carX=250;ch.tick(ride,1);assert(drives==2 and routeSpeeds[2]==18,"first approach band")
+carX=278;ch.tick(ride,1);assert(drives==3 and routeSpeeds[3]==9,"final approach band")
+carX=100;waypoint=500;curb=true;ch.tick(ride,1);assert(drives==4 and routeSpeeds[4]==48,"route update with roadside point")
+seats[0]=nil;speed=10;ch.tick(ride,1);assert(drives==4 and brakes>0,"brake when customer leaves")
+speed=0;ch.tick(ride,1);assert(drives==4,"wait for customer")
+seats[0]=owner;ch.tick(ride,1);assert(drives==5,"resume waypoint on reboard")
+seats[0]=nil;ch.tick(ride,1);waypoint=nil;ch.tick(ride,1);seats[0]=owner;ch.tick(ride,1);assert(drives==5 and not ride.route,"removed waypoint cannot resume")
+waypoint=500;curb=false;ch.command(ride,"drive");ch.tick(ride,1);assert(drives==6)
 speed=10;waypoint=nil;ch.tick(ride,1);assert(brakes>0)
 speed=0;ch.tick(ride,1)
-seats[0]=nil;ownerX=170;ch.command(ride,"pickup");ch.tick(ride,1);assert(drives==3,"pickup")
+seats[0]=nil;ownerX=170;ch.command(ride,"pickup");ch.tick(ride,1);assert(drives==7,"pickup")
 ownerX=100;ch.tick(ride,1);assert(not ride.route and ride.ai_status=="Arrived. Waiting")
 speed=10;ch.command(ride,"dismiss");ch.tick(ride,1);assert(leaves==0)
 speed=0;ch.tick(ride,1);assert(leaves==1)
@@ -428,6 +450,7 @@ vise.native.call=function(n,s,a,b,c,d,e,...)
     if n=="PED::IS_PED_IN_ANY_VEHICLE" then return a==medic and seated end
     if n=="VEHICLE::SET_VEHICLE_SIREN" then siren=b end
     if n=="ENTITY::GET_ENTITY_SPEED" then return 0 end
+    if n=="VEHICLE::GET_VEHICLE_ESTIMATED_MAX_SPEED" then return 42 end
     if n=="TASK::TASK_VEHICLE_DRIVE_TO_COORD" then assert(seated);ax=108;mx=108 end
     if n=="TASK::TASK_LEAVE_ANY_VEHICLE" then leaveCount+=1;seated=false end
     if n=="TASK::TASK_FOLLOW_TO_OFFSET_OF_ENTITY" then mx=100 end
