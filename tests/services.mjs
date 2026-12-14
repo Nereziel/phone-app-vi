@@ -91,6 +91,7 @@ local incoming=false
 local wanted,cop,attitude,busy=0,false,3,false
 local ownerOutside,edge=false,false
 local guardX,customerX,returnX=nil,nil,nil
+local attackerX,geometricProbe=nil,false
 local injuredMember,weaponReady=nil,false
 local hitFlag,melee,registered,outside=false,nil,nil,false
 local otherAttacker=string.rep("r",16)
@@ -103,6 +104,7 @@ cast.cleanup=function()end
 vise.native.call=function(n,s,a,b,x,y,z,out1,out2,...)
     if n=="ENTITY::GET_ENTITY_COORDS" then
         if a==guard and guardX then return guardX,200,30 end
+        if a==attacker and attackerX then return attackerX,200,30 end
         if a==owner and customerX then return customerX,200,30 end
     end
     if n=="TASK::TASK_GO_TO_COORD_ANY_MEANS" and a==guard then returnX=b end
@@ -148,6 +150,12 @@ vise.native.call=function(n,s,a,b,x,y,z,out1,out2,...)
             or (inFight and a==provoker and b==guard) or a==ally or a==alias
     end
     if n=="PED::GET_CLOSEST_PED" then
+        if geometricProbe then
+            if attackerX and (a-attackerX)^2+(b-200)^2+(x-30)^2<=9^2 then
+                buffer.writestring(out2,0,attacker);return true
+            end
+            return false
+        end
         sample+=1
         local h=candidates[sample]
         if h then buffer.writestring(out2,0,h);return true end
@@ -196,6 +204,28 @@ ai.tick(c,.16);assert(target==attacker,"unfriendly before first hit")
 target=nil;attitude=5;ai.tick(c,1.3);assert(target==attacker,"retry stalled defense")
 target=nil;busy=true;ai.tick(c,1.3);assert(not target,"do not restart active defense")
 busy=false;attitude=3;ai.tick(c,.16);assert(not c.last_target,"neutral again")
+-- Test evidence-specific limits and the geometry of the distant fallback.
+local protection=mods.vcser_protection
+local function threat_at(x,relation,fighting)
+    attackerX=x;attitude=relation;inFight=fighting
+    local q={owner=owner,ped=guard,mode="follow",proactive=true,defend_wanted_police=false}
+    candidates={attacker};sample=0
+    assert(protection.poll(q,0))
+    return protection.pick(protection.scan(q),{x=100,y=200,z=30})
+end
+assert(threat_at(145,5,false)==attacker,"strong hostile reaction at 45m")
+assert(not threat_at(146,5,false),"strong hostility cutoff")
+assert(threat_at(125,4,false)==attacker,"weak hostile reaction at 25m")
+assert(not threat_at(126,4,false),"weak hostility cutoff")
+assert(threat_at(160,3,true)==attacker,"confirmed threat at 60m")
+assert(not threat_at(161,3,true),"escort radius cutoff")
+assert(not threat_at(150,3,false),"neutral actor at distance")
+geometricProbe=true
+assert(threat_at(154,3,true)==attacker,"distant fallback when nearby list is missing")
+geometricProbe=false
+attackerX=145
+assert(not protection.within({owner=owner,center={x=100,y=200,z=30},radius=40,zone_interior=0},attacker),"fixed patrol boundary unchanged")
+attackerX=nil;attitude=3;inFight=false;candidates={attacker};sample=0
 incoming=true;sample=0;ai.tick(c,.16);assert(target==attacker,"intercept melee between wide scans")
 incoming=false;target=nil;candidates={};ai.tick(c,4)
 allyRelation=5

@@ -3,6 +3,8 @@ local NPC = require("npc_director")
 local Location = require("vcser_location")
 local Nearby = require("vcser_nearby")
 local Protection = {}
+-- Distinguish confirmed aggression from weaker relationship-only evidence.
+local ESCORT_THREAT_RADIUS, HOSTILE_RADIUS, UNFRIENDLY_RADIUS = 60,45,25
 local function read(name,sig,...)
     local ok,a,b,c=pcall(vise.native.call,name,sig,...)
     if ok then return a,b,c end
@@ -32,7 +34,7 @@ end
 local function boundary(ctx)
     if ctx.center then return ctx.center,ctx.radius end
     if ctx.mode=="hold" then return ctx.hold_point or pos(ctx.ped),18 end
-    return nil,30
+    return nil,ESCORT_THREAT_RADIUS
 end
 local function within(ctx,h)
     local p=pos(h)
@@ -155,6 +157,19 @@ function Protection.scan(ctx)
                         probe(p,12*math.cos(a+0.78),12*math.sin(a+0.78))
                     end
                 end
+                -- Bounded fallback: alternate cardinal and diagonal bearings on
+                -- successive wide scans. A nearby list can be unavailable or full.
+                -- Do not infer detection of every actor within the radius.
+                if s.wide and victim==ctx.owner then
+                    local phase=s.farPhase or 0
+                    for i=0,3 do
+                        local a=(2*i+phase)*math.pi/4
+                        for _,radius in ipairs({36,54}) do
+                            probe(p,radius*math.cos(a),radius*math.sin(a))
+                        end
+                    end
+                    s.farPhase=1-phase
+                end
             elseif victim==ctx.owner then
                 -- Keep one cheap immediate probe between wide snapshots.
                 probe(p,0,0)
@@ -182,7 +197,7 @@ function Protection.scan(ctx)
                     if not best or rank<best then best,reason,victim=rank,evidence,v end
                 end
             end
-            -- Escort only. Re-evaluate ambient hostility every pass, without
+            -- Re-evaluate ambient hostility every pass, without
             -- carrying it past the end of a pursuit or a relationship change.
             if not best and ctx.proactive and victims[ctx.owner] and
                 not (old and old.rank<=2 and old.expires>s.now) then
@@ -191,7 +206,7 @@ function Protection.scan(ctx)
                 if type(wanted)=="number" and wanted>0 and d<=22
                     and read("PED::_IS_PED_A_COP","h->b",h)==true then
                     best,reason,victim=3,"pursuit",ctx.owner
-                elseif (relation==5 and d<=18) or (relation==4 and d<=8) then
+                elseif (relation==5 and d<=HOSTILE_RADIUS) or (relation==4 and d<=UNFRIENDLY_RADIUS) then
                     best,reason,victim=3,"hostile relation "..relation,ctx.owner
                 end
             end
@@ -304,5 +319,5 @@ function Protection.restore(ctx)
         call("PED::SET_PED_RELATIONSHIP_GROUP_HASH","h,u32->",ctx.ped,ctx.original_group)
     end
 end
-vise.log("Vice protection v6 loaded")
+vise.log("Vice protection v7 loaded")
 return Protection

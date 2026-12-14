@@ -10,6 +10,7 @@ All items below require the actual installed runner. Offline tests and Windows c
 - [ ] Outdoor car/motorcycle/mobility scooter at 50–55 m and pedestrian staging at 50–150 m; check real movement, seating and no native trampoline fault.
 - [ ] Request Bodyguard and Backup from a reachable interior. Verify outdoor roadside staging, door/stair traversal, no close indoor spawn, correct floor, and no charge if unreachable.
 - [ ] Bodyguard follows, waits at fixed post, regroups, boards an available passenger seat, refuses full/moving vehicle, returns after combat.
+- [ ] Verify confirmed escort threats at 30–60 m, strong hostility up to 45 m and weak hostility up to 25 m; neutral NPCs stay ignored. Confirm distant fallback when the nearby list is unavailable or saturated and no combat outside the fixed Backup zone or held post. Check frame cost in dense crowds.
 - [ ] Injury threshold and recovery; verify native AI actually survives reasonably without invulnerability.
 - [ ] Confirm death of a paid bodyguard; one replacement, same quote, time paused, no new debit; second death ends.
 - [ ] Order Backup indoors and outdoors; a distant SUV appears first, all four board before departure, the driver reaches an exterior road destination and stops before anyone exits. All four walk to separate posts before debit. Verify insufficient seats, blocked route and cancellation during vehicle creation or travel.
