@@ -251,8 +251,21 @@ function Team.trip(ctx,dt)
     local t=ctx.team_trip
     t.age+=dt;t.command+=dt
     if not same_model(ctx) then return false,"Backup SUV unavailable" end
+    if t.phase=="fault" then
+        if t.age>15 then return false,"Backup SUV disabled; cleanup timed out" end
+        if not stopped(ctx) then
+            if t.command>=1 then t.command=0;brake(ctx) end
+        elseif t.command>=1 then
+            t.command=0
+            if exit_team(ctx) then return false,"Backup SUV disabled" end
+        end
+        return false
+    end
     if t.phase=="boarding" then
         if not all_seated(ctx) or not stopped(ctx) then return false,"Team not seated safely" end
+        local disabled,suspect=Driving.disabled(t,ctx.ride,dt)
+        if disabled then phase(ctx,"fault","SUV disabled; exiting safely");return false end
+        if suspect then return false end
         if not call("VEHICLE::SET_VEHICLE_ENGINE_ON","h,b,b,b->",ctx.ride,true,true,false) then return false,"Backup engine unavailable" end
         local start=pos(ctx.ride)
         if not start or not drive(ctx,Driving.approach(dist(start,t.goal),nil,true)) then return false,"Backup route unavailable" end
@@ -263,6 +276,10 @@ function Team.trip(ctx,dt)
         return false
     elseif t.phase=="drive" then
         if not all_seated(ctx) then return false,"Backup passenger lost during trip" end
+        local disabled,suspect=Driving.disabled(t,ctx.ride,dt)
+        if disabled then
+            brake(ctx);phase(ctx,"fault","SUV disabled; exiting safely");return false
+        elseif suspect then return false end
         local p=pos(ctx.ride)
         if not p then return false,"Backup vehicle position unavailable" end
         local d=dist(p,t.goal)

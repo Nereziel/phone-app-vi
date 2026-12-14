@@ -473,8 +473,8 @@ local function foot_arrival(ctx)
     Runtime.reset_arrival(ctx)
     ctx.last_goal=nil
 end
-local function stop_ride(ctx)
-    state(ctx,"park","Parking and getting out")
+local function stop_ride(ctx,status)
+    state(ctx,"park",status or "Parking and getting out")
     brake(ctx)
 end
 
@@ -679,6 +679,11 @@ function AI.dispatch(ctx,dt)
     elseif ctx.ai=="drive" then
         if not alive(ctx.ped) then return false,"Bodyguard lost before arrival" end
         if not is_driver(ctx.ped,ctx.ride) then release_vehicle(ctx); ctx.actual_transport="On foot"; ctx.vehicle_name=nil; foot_arrival(ctx); return false end
+        local disabled,suspect=Driving.disabled(ctx,ctx.ride,dt)
+        if disabled then
+            stop_ride(ctx,"Vehicle disabled; getting out")
+            return false
+        elseif suspect then return false end
         local vehiclePos=pos(ctx.ride)
         local d=distance(vehiclePos,p)
         if d<14 or (ctx.command_time>=2 and Location.of(ctx.owner)~=0) then stop_ride(ctx)
@@ -699,8 +704,11 @@ function AI.dispatch(ctx,dt)
         end
     elseif ctx.ai=="park" then
         if not alive(ctx.ped) then return false,"Bodyguard lost before arrival" end
-        if not vehicle_of(ctx.ped) then release_vehicle(ctx); foot_arrival(ctx)
-        elseif (speed(ctx.ride) or math.huge)<0.8 then
+        local inside=read("PED::IS_PED_IN_ANY_VEHICLE","h,b,b,b->b",ctx.ped,false,false,false)
+        local vehicleSpeed=speed(ctx.ride)
+        if inside==false then
+            release_vehicle(ctx);ctx.actual_transport="On foot";ctx.vehicle_name=nil;foot_arrival(ctx)
+        elseif inside==true and vehicle_of(ctx.ped)==ctx.ride and type(vehicleSpeed)=="number" and vehicleSpeed>=0 and vehicleSpeed<.8 then
             if ctx.command_time>=1 then
                 ctx.command_time=0
                 call("TASK::TASK_LEAVE_ANY_VEHICLE","h,i32,i32->",ctx.ped,0,0)

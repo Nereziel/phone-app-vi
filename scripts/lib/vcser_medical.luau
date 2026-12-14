@@ -43,7 +43,8 @@ local function driving(c)
     return c.ped and read("VEHICLE::GET_PED_IN_VEHICLE_SEAT","h,i32->h",c.ride,-1)==c.ped
 end
 local function stopped(c)
-    return (read("ENTITY::GET_ENTITY_SPEED","h->f32",c.ride) or math.huge)<0.6
+    local s=read("ENTITY::GET_ENTITY_SPEED","h->f32",c.ride)
+    return type(s)=="number" and s>=0 and s<.6
 end
 local function phase(c,name,status)
     c.phase,c.ai_status,c.time,c.delay=name,status,0,0
@@ -148,6 +149,25 @@ local function returning(c,reason)
     call("VEHICLE::SET_VEHICLE_SIREN","h,b->",c.ride,false)
     phase(c,"return","Returning to ambulance")
 end
+local function disabled_step(c,dt)
+    if not c.vehicle_failed then
+        local disabled,suspect=Driving.disabled(c,c.ride,dt)
+        if not disabled then return suspect,nil end
+        c.vehicle_failed=true;c.fault_age=0;c.fault_delay=0
+        call("VEHICLE::SET_VEHICLE_SIREN","h,b->",c.ride,false)
+        c.ai_status="Ambulance disabled; getting out"
+    end
+    c.fault_age+=dt;c.fault_delay-=dt
+    local inside=insideCar(c.ped)
+    if inside==false then return true,"Ambulance disabled" end
+    if c.fault_age>=15 then return true,"Ambulance disabled; cleanup timed out" end
+    if c.fault_delay<=0 and driving(c) then
+        c.fault_delay=1
+        if stopped(c) then call("TASK::TASK_LEAVE_ANY_VEHICLE","h,i32,i32->",c.ped,0,0)
+        else call("TASK::TASK_VEHICLE_TEMP_ACTION","h,h,i32,i32->",c.ped,c.ride,27,1500) end
+    end
+    return true,nil
+end
 local function depart(c)
     if c.phase=="return" then
         if driving(c) then
@@ -218,6 +238,10 @@ function Medical.dispatch(c,dt)
         return false
     end
     if not validCrew(c) then return false,"Ambulance or medic lost" end
+    if c.vehicle_failed or c.phase=="drive" or c.result then
+        local blocked,reason=disabled_step(c,dt)
+        if blocked then return false,reason end
+    end
     if c.result then return false,depart(c) end
     if c.cancelled or c.elapsed>150 then
         returning(c,c.cancelled and "Medical cancelled" or "Medical timeout")
@@ -272,6 +296,8 @@ function Medical.tick(c,dt)
     c.cast:tick(dt)
     c.time+=dt
     if not validCrew(c) then return "Medical crew unavailable" end
+    local blocked,reason=disabled_step(c,dt)
+    if blocked then return reason end
     return depart(c)
 end
 function Medical.cancel(c)

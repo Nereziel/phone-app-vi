@@ -1,4 +1,4 @@
--- Vice Services v1.0.6 | VISE Luau
+-- Vice Services v1.0.7 | VISE Luau
 -- Install: copy the repository scripts/ tree into <runner>/scripts/.
 -- Requires the upstream phone_app, npc_director and world_nav modules.
 local Display = require("vcser_display")
@@ -190,6 +190,11 @@ local function rebuild()
     if page == "confirm" and selected_service and not orders[selected_service.id] then
         local service = selected_service
         table.insert(rows, {kind="header",label=service.label})
+        local last=manager.last_results[service.id]
+        if last then
+            table.insert(rows,{kind="info",label="Last: "..last.reason})
+            table.insert(rows,{kind="info",label="Last paid: $"..tostring(last.paid)})
+        end
         local owner=player()
         local interior=owner and Location.of(owner)
         local outside=interior==0

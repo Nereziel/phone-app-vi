@@ -4,7 +4,7 @@ local Manager={}
 Manager.__index=Manager
 
 function Manager.new(deps)
-    return setmetatable({deps=deps,orders={}},Manager)
+    return setmetatable({deps=deps,orders={},last_results={},sequence=0},Manager)
 end
 function Manager:notice(message) self.deps.notice(message) end
 function Manager:log(message) self.deps.log(tostring(message)) end
@@ -24,6 +24,14 @@ end
 function Manager:finish(ctx,message)
     if not ctx or self.orders[ctx.service.id]~=ctx then return end
     self.orders[ctx.service.id]=nil
+    local result={
+        id=ctx.order_id,reason=string.sub(tostring(message):gsub("[%c]"," "),1,160),
+        state=ctx.state,phase=ctx.ai or ctx.phase or (ctx.team_trip and ctx.team_trip.phase) or ctx.state,
+        paid=ctx.paid_amount or 0,
+    }
+    self.last_results[ctx.service.id]=result
+    self:log(string.format("Vice Services result: %s #%s state=%s phase=%s paid=$%s reason=%s",
+        ctx.service.id,tostring(result.id),tostring(result.state),tostring(result.phase),tostring(result.paid),result.reason))
     local ok,err=pcall(self.deps.markers.clear,ctx)
     if not ok then self:log(err) end
     ok,err=pcall(ctx.service.stop,ctx)
@@ -43,7 +51,8 @@ function Manager:request(service,quote,diagnostic)
         self.deps.on_balance(balance)
         if not allowed then self:notice(why);return end
     end
-    local ctx={service=service,owner=owner,state="dispatch",remaining=quote.duration,price=quote.price,duration=quote.duration,
+    self.sequence+=1
+    local ctx={service=service,owner=owner,order_id=self.sequence,state="dispatch",remaining=quote.duration,price=quote.price,duration=quote.duration,
         gear=quote.gear,transport=quote.transport,bridge=self.deps.bridge,
         replacements=(service.id=="bodyguard" or service.id=="backup") and 1 or 0,
         is_friendly=function(ped)return self:is_friendly(ped)end,
@@ -83,7 +92,7 @@ function Manager:start_replacement(ctx)
         return nil
     end
     -- Bodyguard gets a fresh actor context; the already paid contract survives.
-    local nextCtx={service=ctx.service,owner=ctx.owner,state="replacing",remaining=ctx.remaining,price=ctx.price,
+    local nextCtx={service=ctx.service,owner=ctx.owner,order_id=ctx.order_id,state="replacing",remaining=ctx.remaining,price=ctx.price,
         duration=ctx.duration,gear=ctx.gear,transport=ctx.transport,bridge=ctx.bridge,replacements=ctx.replacements,
         paid_amount=ctx.paid_amount,is_friendly=ctx.is_friendly,guard=ctx.guard,replacement_started=true,
         replacement_age=0,resume_mode=ctx.mode,resume_point=ctx.hold_point}

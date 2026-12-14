@@ -133,7 +133,29 @@ function Driver.dispatch(c,dt)
     c.elapsed+=dt
     if c.cancelled and c.ped then return false,"Cancelled" end
     if c.failure or c.elapsed>90 then return false,c.failure or "Driver timed out" end
-    if not exists(c.car) or not stopped(c) then return false,"Keep car parked" end
+    if not exists(c.car) then return false,"Car unavailable" end
+    local disabled,suspect=Driving.disabled(c,c.car,dt)
+    if disabled then
+        if c.ped and alive(c.ped) and seat(c,-1)==c.ped then
+            c.fault_age=(c.fault_age or 0)+dt
+            c.fault_delay=(c.fault_delay or 0)-dt
+            c.ai_status="Car disabled; driver getting out"
+            if c.fault_age>=15 then return false,"Chauffeur vehicle disabled; cleanup timed out" end
+            if c.fault_delay<=0 then
+                c.fault_delay=1
+                if stopped(c) then task("TASK_LEAVE_ANY_VEHICLE","h,i32,i32->",c.ped,0,0)
+                else task("TASK_VEHICLE_TEMP_ACTION","h,h,i32,i32->",c.ped,c.car,27,1500) end
+            end
+            return false
+        end
+        -- A failed pre-activation order still owns any accepted spawn.
+        if not c.ped then
+            c.ai_status="Car disabled; finishing pending driver spawn"
+            return false
+        end
+        return false,"Chauffeur vehicle disabled"
+    elseif suspect then return false end
+    if not stopped(c) then return false,"Keep car parked" end
     if not c.ped then return false end
     if not alive(c.ped) then return false,"Driver unavailable" end
     local current=seat(c,-1)
@@ -267,13 +289,29 @@ function Driver.tick(c,dt)
     if c.poll>0 then return end
     local elapsed=c.poll_elapsed;c.poll_elapsed=0
     c.poll=0.5
-    if seat(c,-1)~=c.ped then return c.ending and "Chauffeur dismissed" or "Driver left car" end
-    if c.braking and not finish_stop(c) then brake(c);return end
+    if seat(c,-1)~=c.ped then return c.end_reason or (c.ending and "Chauffeur dismissed" or "Driver left car") end
+    if not c.ending then
+        local disabled,suspect=Driving.disabled(c,c.car,elapsed)
+        if disabled then
+            c.ending=true;c.end_reason="Chauffeur vehicle disabled"
+            halt(c,"Vehicle disabled")
+        elseif suspect then
+            -- Do not issue fresh route tasks while confirming a zero reading.
+            return
+        end
+    end
+    if c.braking and not finish_stop(c) then
+        if c.ending then
+            c.brake_age=(c.brake_age or 0)+elapsed
+            if c.brake_age>=15 then return (c.end_reason or "Chauffeur stopping").."; cleanup timed out" end
+        end
+        brake(c);return
+    end
     if c.ending then
         if not stopped(c) then brake(c); return end
         c.ai_status="Driver leaving"
         c.exitTime=(c.exitTime or 0)+elapsed
-        if c.exitTime>15 then return "Driver exit timed out" end
+        if c.exitTime>15 then return (c.end_reason or "Driver exit").."; cleanup timed out" end
         c.exitDelay=(c.exitDelay or 0)-elapsed
         if c.exitDelay<=0 then
             task("TASK_LEAVE_ANY_VEHICLE","h,i32,i32->",c.ped,0,0)

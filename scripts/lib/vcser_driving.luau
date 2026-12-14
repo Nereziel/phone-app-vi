@@ -25,4 +25,24 @@ function Driving.target(maximum,band)
     if band==1 then return math.min(maximum,18) end
     return maximum
 end
+-- VISE 0.5.0 documents normalized engine health, NOT legacy 0..1000.
+-- Invalid/unavailable readings are unknown, not evidence of a failed motor.
+function Driving.engine_health(vehicle)
+    local ok,hp=pcall(vise.native.call,"VEHICLE::GET_VEHICLE_ENGINE_HEALTH","h->f32",vehicle)
+    if ok and type(hp)=="number" and hp>=0 and hp<=1 then return hp end
+end
+function Driving.disabled(ctx,vehicle,dt)
+    local s=ctx.engine_observation
+    if not s or s.vehicle~=vehicle then
+        s={vehicle=vehicle,wait=0,zeros=0};ctx.engine_observation=s
+    end
+    if s.failed then return true,true end
+    s.wait-=math.max(0,dt)
+    if s.wait>0 then return false,s.zeros>0 end
+    s.wait=.5
+    local hp=Driving.engine_health(vehicle)
+    s.zeros=hp==0 and s.zeros+1 or 0
+    s.failed=s.zeros>=2
+    return s.failed,s.zeros>0
+end
 return Driving

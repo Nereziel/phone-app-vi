@@ -2,7 +2,7 @@
 
 ![Vice Services app icon](scripts/icons/vice_services.png)
 
-Vice Services 1.0.6 is a hybrid VISE phone app and required native Windows x64 ASI. It provides personal protection, fixed-zone security, chauffeur and medical callouts.
+Vice Services 1.0.7 is a hybrid VISE phone app and required native Windows x64 ASI. It provides personal protection, fixed-zone security, chauffeur and medical callouts.
 
 ## Installation
 
@@ -168,3 +168,7 @@ Offline verification is not a live playtest. See docs/testing/live-protection-ch
 Player death, an unavailable player or a player-handle change terminates every order, including arrivals and replacements. New payment, replacement, movement/combat dispatch and queued phone commands are blocked. Existing markers are cleared, bodyguard group/buddy links and protection relationships are restored where the entities remain valid, and drivers are asked to brake and exit only while stopped. An accepted vehicle/pedestrian creation is observed for a bounded period; the shared lease blocks new orders until cleanup finishes (maximum 35 seconds). The pinned VISE 0.5.0 Director adapter drops pending model-streaming requests without submitting them and drains only the already accepted wait-ped stage. If its internal structure changes, it falls back to release cleanup without advancing new requests. A respawn never reactivates a cancelled contract. No automatic refund after activation.
 
 The engine does not expose a definitive created-entity handle or cancellation of an accepted creation. Cleanup releases tracked entities to world control instead of force-deleting potentially unrelated ambient vehicles or NPCs. Disappearance is therefore governed by the engine's population manager, and a late or unobservable creation can remain in the world. This is intentional to avoid unsafe deletion and native faults. No live runner verification has been performed.
+
+## Vehicle damage and service diagnostics
+
+Service vehicles use the documented normalized engine-health getter (0–1) at most twice per second per vehicle. Two consecutive valid zero readings confirm engine failure. Invalid or unavailable data is not treated as damage; existing arrival watchdogs still handle immobility. Bodyguard parks and walks from the stopped vehicle. Backup brakes and attempts to exit all four members before failing without a debit. Medical aborts before treatment if its ambulance fails en route; after confirmed treatment it does not repeat healing or payment. Chauffeur brakes, clears the route and exits without modifying the customer's car. Cleanup is bounded; a timed-out exit is reported rather than forcing occupants out of a moving vehicle. Other damage (e.g. tyres, blocked wheels) is handled only by existing movement watchdogs. No repairs, replacement vehicles, or new phone actions. The last completed/failed order per service is shown on its confirmation screen with the amount actually charged. The runner log records the order sequence, state, phase, payment and reason; these four in-memory summaries reset on reload. Actual concurrent-service performance and other-plugin compatibility still require runner testing.
