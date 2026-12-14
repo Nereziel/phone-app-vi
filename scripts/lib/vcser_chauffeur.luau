@@ -128,6 +128,8 @@ function Driver.cancel(c)
     c.ai_status="Cancelling"
 end
 function Driver.dispatch(c,dt)
+    -- Revalidate boarding permission on every dispatch step, including early exits.
+    c.canBoard=false
     if c.failure then return false,c.failure end
     c.cast:tick(dt)
     c.elapsed+=dt
@@ -224,6 +226,7 @@ end
 function Driver.command(c,action)
     if c.ending or c.cancelled then return end
     if action=="board" then
+        if c.state=="dispatch" and not c.canBoard then return end
         if not exists(c.car) or not stopped(c) or not c.ped or seat(c,-1)~=c.ped
             or exists(vehicle(c.owner)) or dist(pos(c.owner),pos(c.car))>12 then return end
         for i=0,c.capacity-1 do
