@@ -9,6 +9,7 @@ local Gear = require("vcser_equipment")
 local Actor = require("vcser_actor")
 local Policy = require("vcser_ai_policy")
 local Runtime = require("vcser_ai_runtime")
+local Driving = require("vcser_driving")
 local Cleanup = require("vcser_cleanup")
 local AI = {}
 AI.transports = {"Auto", "Car", "Motorcycle", "Scooter", "On foot"}
@@ -455,11 +456,12 @@ local function drive_to(ctx,p)
     if distance(pos(ctx.ride),goal)<7 then return false end
     -- Route task, ABI verified statically. Style flags are configurable by code.
     -- The straight-line driving native is deliberately not used across terrain.
-    local slow=distance(pos(ctx.ride),p)<=28
-    ctx.arrival_slow=slow
-    local target=slow and math.min(ctx.spec.speed,9) or ctx.spec.speed
+    local band=Driving.approach(distance(pos(ctx.ride),p),ctx.arrival_band,true)
+    ctx.arrival_band=band
+    ctx.cruise_max=ctx.cruise_max or Driving.maximum(ctx.ride,ctx.spec.speed)
+    local target=Driving.target(ctx.cruise_max,band)
     return call("TASK::TASK_VEHICLE_DRIVE_TO_COORD","h,h,v3,f32,i32,u64,i32,f32,f32->",
-        ctx.ped,ctx.ride,goal.x,goal.y,goal.z,target,0,ZERO,786603,6.0,2.0)
+        ctx.ped,ctx.ride,goal.x,goal.y,goal.z,target,0,ZERO,Driving.flags("Response"),6.0,2.0)
 end
 local function brake(ctx)
     if is_driver(ctx.ped,ctx.ride) then
@@ -672,7 +674,7 @@ function AI.dispatch(ctx,dt)
         if is_driver(ctx.ped,ctx.ride) then
             call("VEHICLE::SET_VEHICLE_ENGINE_ON","h,b,b,b->",ctx.ride,true,true,false)
             state(ctx,"drive","En route by "..ctx.spec.label)
-            ctx.last_goal=nil; Runtime.reset_arrival(ctx)
+            ctx.last_goal=nil;ctx.cruise_max=nil;ctx.arrival_band=nil;Runtime.reset_arrival(ctx)
         elseif ctx.phase_time>5 then release_vehicle(ctx); ctx.actual_transport="On foot"; ctx.vehicle_name=nil; foot_arrival(ctx) end
     elseif ctx.ai=="drive" then
         if not alive(ctx.ped) then return false,"Bodyguard lost before arrival" end
@@ -687,7 +689,7 @@ function AI.dispatch(ctx,dt)
                 trace("vehicle approach blocked; parking for pedestrian continuation")
                 stop_ride(ctx)
             elseif watch=="start" or watch=="retry" or not ctx.last_goal
-                or ((d<=28)~=ctx.arrival_slow and ctx.command_time>=.5)
+                or (Driving.approach(d,ctx.arrival_band,true)~=ctx.arrival_band and ctx.command_time>=.5)
                 or (ctx.command_time>=2 and distance(ctx.last_goal,p)>8) then
                 if drive_to(ctx,p) then
                     ctx.last_goal=p;ctx.command_time=0

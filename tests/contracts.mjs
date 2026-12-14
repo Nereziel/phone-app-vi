@@ -202,7 +202,7 @@ local function scenario(capacity,occupied,cancel,death,blocked)
     local function pos(h) return seated[seatFor[h] or -9]==h and coords[car] or coords[h] end
     local function distance(a,b)return math.sqrt((a.x-b.x)^2+(a.y-b.y)^2+(a.z-b.z)^2)end
     local vise={native={handle_valid=function(h)return type(h)=="string" and #h==16 and h~=zero end,
-        call=function(n,s,a,b,c,d,e,f,g,h,...)
+        call=function(n,s,a,b,c,d,e,f,g,h,i,...)
             if n=="ENTITY::DOES_ENTITY_EXIST" then return coords[a]~=nil end
             if n=="PED::IS_PED_DEAD_OR_DYING" then return false end
             if n=="ENTITY::GET_ENTITY_COORDS" then local q=pos(a);return q.x,q.y,q.z end
@@ -233,9 +233,10 @@ local function scenario(capacity,occupied,cancel,death,blocked)
             if n=="PED::GET_VEHICLE_PED_IS_USING" then return seatFor[a]~=nil and car or zero end
             if n=="TASK::TASK_VEHICLE_DRIVE_TO_COORD" then
                 assert(a==seated[-1] and b==car and seated[0] and seated[1] and seated[2],"all four seated before driving")
-                if drives==0 or blocked=="drive" then assert(f==48,"request actual SUV estimated maximum speed")
+                local dgoal=distance({x=c,y=d,z=e},coords[car])
+                if dgoal>28 then assert(f==48,"request actual SUV estimated maximum speed")
                 else assert(f==9,"slow approach before parking");slowed=true end
-                assert(h==0x180083,"response stops for cars, pedestrians and lights, allows shortcuts and lane changes")
+                assert(i==0x180083,"response stops for cars, pedestrians and lights, allows shortcuts and lane changes")
                 drives+=1;carGoal={x=c,y=d,z=e};assert(interior(carGoal)==0 and distance(carGoal,coords[car])>=12,"drive to distinct outdoor destination")
                 carSpeed=blocked=="drive" and 0 or 8;return
             end

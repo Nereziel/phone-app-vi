@@ -5,6 +5,7 @@ local Spawn=require("vcser_vehicle_spawn")
 local Road=require("vcser_road")
 local Location=require("vcser_location")
 local Runtime=require("vcser_ai_runtime")
+local Driving=require("vcser_driving")
 local Team={}
 local ZERO=string.rep("\0",16)
 local MODELS={
@@ -219,13 +220,14 @@ local function all_seated(ctx)
     end
     return true
 end
-local function drive(ctx,slow)
+local function drive(ctx,band)
     local t=ctx.team_trip
     local ped=driver(ctx)
     if not ped then return false end
-    t.slow=slow==true
+    t.band=band
+    t.cruise_max=t.cruise_max or Driving.maximum(ctx.ride,18)
     return call("TASK::TASK_VEHICLE_DRIVE_TO_COORD","h,h,v3,f32,i32,u64,i32,f32,f32->",
-        ped,ctx.ride,t.goal.x,t.goal.y,t.goal.z,t.slow and 9.0 or 18.0,0,"0x0000000000000000",786603,6.0,2.0)
+        ped,ctx.ride,t.goal.x,t.goal.y,t.goal.z,Driving.target(t.cruise_max,band),0,"0x0000000000000000",Driving.flags("Response"),6.0,2.0)
 end
 -- Explicitly distinguish unknown vehicle state from being safely on foot.
 local function exit_team(ctx)
@@ -252,7 +254,8 @@ function Team.trip(ctx,dt)
     if t.phase=="boarding" then
         if not all_seated(ctx) or not stopped(ctx) then return false,"Team not seated safely" end
         if not call("VEHICLE::SET_VEHICLE_ENGINE_ON","h,b,b,b->",ctx.ride,true,true,false) then return false,"Backup engine unavailable" end
-        if not drive(ctx) then return false,"Backup route unavailable" end
+        local start=pos(ctx.ride)
+        if not start or not drive(ctx,Driving.approach(dist(start,t.goal),nil,true)) then return false,"Backup route unavailable" end
         Runtime.reset_arrival(t)
         Runtime.arrival_watch(t,"team_drive",pos(ctx.ride),0,10,1.5)
         phase(ctx,"drive","Team en route")
@@ -269,8 +272,9 @@ function Team.trip(ctx,dt)
         else
             local watch=Runtime.arrival_watch(t,"team_drive",p,dt,10,1.5)
             if watch=="failed" or watch=="unavailable" then return false,"Backup route blocked" end
-            if watch=="retry" or (d<=25 and not t.slow) then
-                if not drive(ctx,d<=25) then return false,"Backup route unavailable" end
+            local band=Driving.approach(d,t.band,true)
+            if watch=="retry" or band~=t.band then
+                if not drive(ctx,band) then return false,"Backup route unavailable" end
                 t.command=0
                 if watch=="retry" then ctx.ai_status="Retrying team SUV route" end
             end

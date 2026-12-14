@@ -349,7 +349,7 @@ local ownerX=100
 local carX=100
 local routeSpeeds,routeFlags,roadQueries={}, {}, 0
 local curb=false
-local function carCall(name,sig,a,b,c,d,e,f,g,h,...)
+local function carCall(name,sig,a,b,c,d,e,f,g,h,i,...)
     if name=="ENTITY::GET_ENTITY_COORDS" and a==car then return carX,200,30 end
     if name=="VEHICLE::GET_VEHICLE_ESTIMATED_MAX_SPEED" then return 48 end
     if name=="PATH::GET_CLOSEST_VEHICLE_NODE_WITH_HEADING" then
@@ -379,7 +379,7 @@ local function carCall(name,sig,a,b,c,d,e,f,g,h,...)
     if name=="MAP::_GET_WAYPOINT_COORDS" then return waypoint,200,30 end
     if name=="TASK::TASK_VEHICLE_DRIVE_TO_COORD" then
         assert(a==driver and b==car and c==(waypoint or ownerX)+(curb and 3 or 0));drives+=1
-        table.insert(routeSpeeds,f);table.insert(routeFlags,h)
+        table.insert(routeSpeeds,f);table.insert(routeFlags,i)
     end
     return call(name,sig,a,b,c,d,e)
 end

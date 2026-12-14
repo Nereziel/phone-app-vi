@@ -3,8 +3,11 @@ local NPC = require("npc_director")
 local Location = require("vcser_location")
 local Cleanup = require("vcser_cleanup")
 local Runtime = require("vcser_ai_runtime")
+local Driving = require("vcser_driving")
+local Road = require("vcser_road")
 local Driver = {styles={"Relaxed","Normal","Express"}}
-local speeds = {Relaxed=10, Normal=15, Express=21}
+-- Previous role targets are only used when the estimated-speed native fails.
+local fallback = {Relaxed=10, Normal=15, Express=21}
 local models = {
     "a_m_x_aa_rydemepremiumdriver_mixed_mixed_mid_00",
     "a_f_x_aa_rydemepremiumdriver_mixed_mixed_mid_00",
@@ -162,12 +165,35 @@ end
 local function brake(c)
     task("TASK_VEHICLE_TEMP_ACTION","h,h,i32,i32->",c.ped,c.car,27,1500)
 end
-local function halt(c,message)
+local function reset_route(c)
     c.route,c.goal,c.distance=nil,nil,nil
-    c.ai_status=message
+    c.raw_goal,c.road_goal,c.road_verified,c.resolve_wait=nil,nil,nil,nil
+    c.band,c.cruise_max=nil,nil
+    Runtime.reset_arrival(c)
+end
+local function stop_motion(c,message)
+    -- Clear the previous driving task only while stopped, not while moving.
+    -- A temporary brake alone can otherwise let an old route resume.
+    if not c.braking then brake(c) end
     c.braking=true
-    c.poll=0
-    brake(c)
+    c.stop_status=message
+    if stopped(c) then
+        NPC.clear_tasks(c.ped,false)
+        c.braking=false
+        c.ai_status=message
+        c.stop_status=nil
+    else c.ai_status="Stopping" end
+end
+local function halt(c,message)
+    reset_route(c)
+    stop_motion(c,message=="Stopping" and "Waiting" or message)
+end
+local function pause(c,message)
+    if c.goal or not stopped(c) then
+        c.goal=nil;c.band=nil
+        Runtime.reset_arrival(c)
+        stop_motion(c,message)
+    else c.ai_status=message end
 end
 function Driver.command(c,action)
     if c.ending or c.cancelled then return end
@@ -191,44 +217,66 @@ function Driver.command(c,action)
     if action=="pickup" and (exists(vehicle(c.owner)) or Location.of(c.owner)~=0) then
         c.ai_status="Request pickup outside on foot"; return
     end
+    if action~="drive" and action~="pickup" then return end
+    reset_route(c)
     c.route=action
-    c.goal,c.braking,c.poll=nil,false,0
+    c.poll=0
 end
 
-local function destination(c)
+local function requested(c)
     if c.route=="pickup" then
         if Location.of(c.owner)~=0 or exists(vehicle(c.owner)) then return nil end
-        local p=pos(c.owner)
-        if not p then return nil end
-        local v,h=buffer.create(16),buffer.create(4)
-        if read("PATH::GET_CLOSEST_VEHICLE_NODE_WITH_HEADING","v3,buf,buf,i32->b",
-            p.x,p.y,p.z,v,h,1)~=true then return nil end
-        local q=point(buffer.readf32(v,0),buffer.readf32(v,4),buffer.readf32(v,8))
-        if q and dist(q,p)<30 and math.abs(q.z-p.z)<4 then return q end
-    elseif read("MAP::IS_WAYPOINT_ACTIVE","->b")==true then
+        return pos(c.owner)
+    elseif c.route=="drive" and read("MAP::IS_WAYPOINT_ACTIVE","->b")==true then
         return point(read("MAP::_GET_WAYPOINT_COORDS","->v3"))
     end
-    return nil
+end
+local function destination(c,p,raw,elapsed)
+    local changed=dist(c.raw_goal,raw)>8
+    c.resolve_wait=math.max(0,(c.resolve_wait or 0)-elapsed)
+    if changed then
+        c.raw_goal=raw;c.road_goal=nil;c.road_verified=false
+        c.goal=nil;c.band=nil;Runtime.reset_arrival(c)
+    end
+    if c.road_verified then return c.road_goal end
+    local near=dist(p,raw)<=90
+    if changed or not c.road_goal or c.resolve_wait<=0 or near then
+        local q=Road.destination(raw)
+        if q then
+            c.road_goal=q;c.road_verified=true
+            c.goal=nil;c.band=nil;Runtime.reset_arrival(c)
+            return q
+        end
+        if near or c.route=="pickup" then return nil end
+        -- A distant waypoint may not be streamed. Keep the engine's coarse
+        -- native route task, but never declare arrival at an unresolved point.
+        c.road_goal=raw;c.resolve_wait=5
+    end
+    return c.road_goal
 end
 
 function Driver.tick(c,dt)
     c.cast:tick(dt)
     if not exists(c.car) or not alive(c.ped) then return "Driver or car unavailable" end
     c.poll-=dt
+    c.poll_elapsed=(c.poll_elapsed or 0)+dt
     if c.poll>0 then return end
+    local elapsed=c.poll_elapsed;c.poll_elapsed=0
     c.poll=0.5
     if seat(c,-1)~=c.ped then return c.ending and "Chauffeur dismissed" or "Driver left car" end
     if c.braking then
         if not stopped(c) then brake(c); return end
+        NPC.clear_tasks(c.ped,false)
         c.braking=false
-        if c.ai_status=="Stopping" then c.ai_status="Waiting" end
+        c.ai_status=c.stop_status or "Waiting"
+        c.stop_status=nil
     end
     if c.ending then
         if not stopped(c) then brake(c); return end
         c.ai_status="Driver leaving"
-        c.exitTime=(c.exitTime or 0)+0.5
+        c.exitTime=(c.exitTime or 0)+elapsed
         if c.exitTime>15 then return "Driver exit timed out" end
-        c.exitDelay=(c.exitDelay or 0)-0.5
+        c.exitDelay=(c.exitDelay or 0)-elapsed
         if c.exitDelay<=0 then
             task("TASK_LEAVE_ANY_VEHICLE","h,i32,i32->",c.ped,0,0)
             c.exitDelay=3
@@ -236,39 +284,36 @@ function Driver.tick(c,dt)
         return
     end
     if not c.route then return end
+    local raw=requested(c)
+    if not raw then
+        halt(c,c.route=="drive" and "Set waypoint, then Drive" or "No pickup road");return
+    end
     if c.route=="drive" then
-        if not passenger(c,c.owner) then halt(c,"Enter as passenger"); return end
+        if not passenger(c,c.owner) then pause(c,"Waiting for you");return end
         local g=escort(c)
-        if g and not passenger(c,g.ped) and (not c.goal or c.guardAboard) then
-            if c.goal then halt(c,"Bodyguard left car"); return end
-            if not space(c) then halt(c,"No seat for guard"); return end
-            c.ai_status="Waiting for bodyguard"
-            return
+        if g and not passenger(c,g.ped) then
+            pause(c,space(c) and "Waiting for bodyguard" or "No seat for guard");return
         end
-        c.guardAboard=g~=nil and passenger(c,g.ped)
     end
     local p=pos(c.car)
-    local q=destination(c)
-    if not p or not q then
-        halt(c,c.route=="drive" and "Set waypoint, then Drive" or "No pickup road"); return
-    end
+    if not p then halt(c,"Vehicle position unavailable");return end
+    local q=destination(c,p,raw,elapsed)
+    if not q then halt(c,"No accessible road");return end
     local d=dist(p,q)
     c.distance=math.floor(d)
-    if d<10 then halt(c,"Arrived. Waiting"); return end
-    c.ai_status=(c.route=="drive" and "Driving: " or "Pickup: ")..c.distance.." m"
-    local changed=dist(c.goal,q)>8
-    if changed then c.retries=0 end
-    if changed or dist(c.anchor,p)>4 then c.anchor=p; c.idle=0 else c.idle+=0.5 end
-    if not changed and c.idle<25 then return end
-    if not changed then
-        if c.retries>=2 then halt(c,"Route blocked"); return end
-        c.retries+=1; c.idle=0
-    end
+    if c.road_verified and d<(q.roadside and 5 or 8) then halt(c,"Arrived. Waiting");return end
+    local band=Driving.approach(d,c.band,false)
+    local watch=Runtime.arrival_watch(c,"chauffeur_route",p,elapsed,25,1.5)
+    if watch=="failed" or watch=="unavailable" then halt(c,"Route blocked");return end
+    c.ai_status=(band>0 and "Approaching: " or (c.route=="drive" and "Driving: " or "Pickup: "))..c.distance.." m"
+    if not watch and c.goal and band==c.band then return end
+    c.cruise_max=c.cruise_max or Driving.maximum(c.car,fallback[c.transport] or 15)
     if not task("TASK_VEHICLE_DRIVE_TO_COORD","h,h,v3,f32,i32,u64,i32,f32,f32->",
-        c.ped,c.car,q.x,q.y,q.z,speeds[c.transport] or 15,0,"0x0000000000000000",786603,6.0,2.0) then
-        halt(c,"Route unavailable"); return
+        c.ped,c.car,q.x,q.y,q.z,Driving.target(c.cruise_max,band),0,"0x0000000000000000",Driving.flags(c.transport),q.roadside and 3.0 or 6.0,2.0) then
+        halt(c,"Route unavailable");return
     end
-    c.goal=q
+    c.goal=q;c.band=band
+    if watch=="retry" then c.ai_status="Recalculating route" end
 end
 
 function Driver.drain(c,dt)

@@ -6,6 +6,7 @@ local Road = require("vcser_road")
 local Location = require("vcser_location")
 local Cleanup = require("vcser_cleanup")
 local Runtime = require("vcser_ai_runtime")
+local Driving = require("vcser_driving")
 local Medical = {}
 
 local function call(name,sig,...)
@@ -234,16 +235,18 @@ function Medical.dispatch(c,dt)
         else
             local watch=Runtime.arrival_watch(c,"ambulance_drive",ambulance,dt,10,1.5)
             if watch=="failed" or watch=="unavailable" then returning(c,"Ambulance route blocked");return false end
-            if watch or c.delay<=0 then
+            local band=Driving.approach(d,c.drive_band,true)
+            if watch or band~=c.drive_band or c.delay<=0 then
                 local q=goal(p)
                 if not q then returning(c,"No accessible road"); return false end
                 c.ai_status="Ambulance: "..math.floor(d).." m"
-                if watch or distance(c.goal,q)>6 then
+                if watch or band~=c.drive_band or distance(c.goal,q)>6 then
+                    c.cruise_max=c.cruise_max or Driving.maximum(c.ride,14)
                     if not call("TASK::TASK_VEHICLE_DRIVE_TO_COORD","h,h,v3,f32,i32,u64,i32,f32,f32->",
-                        c.ped,c.ride,q.x,q.y,q.z,14.0,0,"0x0000000000000000",786603,6.0,2.0) then
+                        c.ped,c.ride,q.x,q.y,q.z,Driving.target(c.cruise_max,band),0,"0x0000000000000000",Driving.flags("Response"),6.0,2.0) then
                         returning(c,"Routing unavailable"); return false
                     end
-                    c.goal=q
+                    c.goal=q;c.drive_band=band
                     if watch=="retry" then c.ai_status="Retrying ambulance route" end
                 end
                 c.delay=3

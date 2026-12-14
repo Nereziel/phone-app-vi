@@ -36,4 +36,42 @@ local function choose_spawn(snapshot,model,distant)
             and Location.at(q)==0 and VehicleSpawn.clear_at(snapshot,q,model) then return q end
     end
 end
-return {nearest=road, spawn=choose_spawn}
+-- Waypoint routing: choose a bounded exterior road point, then prefer the
+-- engine's roadside candidate when its coordinates can be validated.
+local function acceptable(q,p)
+    return q and finite(q.x) and finite(q.y) and finite(q.z)
+        and (q.x~=0 or q.y~=0 or q.z~=0) and distance(q,p)<=30
+        and math.abs(q.z-p.z)<=4 and Location.at(q)==0
+end
+local function side_of_road(node,p)
+    local v,h=buffer.create(16),buffer.create(4)
+    if read("PATH::_GET_POSITION_BY_SIDE_OF_ROAD_USING_HEADING","v3,f32,buf,buf->b",
+        node.x,node.y,node.z,node.heading,v,h)~=true then return nil end
+    -- Heading input is radians; the returned heading is degrees. Only
+    -- coordinates are used in the existing native route task.
+    local q={x=buffer.readf32(v,0),y=buffer.readf32(v,4),z=buffer.readf32(v,8)}
+    if finite(buffer.readf32(h,0)) and acceptable(q,p) and distance(q,node)<=12 then
+        q.roadside=true
+        return q
+    end
+end
+local function destination(p)
+    if not p or not finite(p.x) or not finite(p.y) or not finite(p.z) then return nil end
+    local best=road(p)
+    if not acceptable(best,p) then
+        best=nil
+        local cost=math.huge
+        for _,radius in ipairs({12,24}) do
+            for i=0,7 do
+                local a=i*math.pi/4
+                local q=road({x=p.x+radius*math.cos(a),y=p.y+radius*math.sin(a),z=p.z})
+                if acceptable(q,p) then
+                    local d=distance(q,p)
+                    if d<cost then best,cost=q,d end
+                end
+            end
+        end
+    end
+    if best then return side_of_road(best,p) or best end
+end
+return {nearest=road, spawn=choose_spawn,destination=destination,side_of_road=side_of_road}
