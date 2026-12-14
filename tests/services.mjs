@@ -263,6 +263,29 @@ for i=1,40 do
 end
 assert(blockedWhy=="Diagnostic approach blocked" and followCalls-beforeFollow==3,"initial walk plus two retries")
 guardX=nil;customerX=nil
+local guardRide=string.rep("v",16)
+local rideX=150
+local guardDriveSpeeds={}
+local previousNative=vise.native.call
+local previousOffset=roadOffset
+roadOffset=0
+vise.native.call=function(n,s,a,b,x,y,z,f,mode,model,flags,...)
+    if n=="VEHICLE::GET_PED_IN_VEHICLE_SEAT" and a==guardRide then return guard end
+    if n=="ENTITY::GET_ENTITY_COORDS" and a==guardRide then return rideX,200,30 end
+    if n=="VEHICLE::GET_VEHICLE_ESTIMATED_MAX_SPEED" and a==guardRide then return 51 end
+    if n=="TASK::TASK_VEHICLE_DRIVE_TO_COORD" then
+        assert(a==guard and b==guardRide and flags==0x180083)
+        table.insert(guardDriveSpeeds,f);return
+    end
+    return previousNative(n,s,a,b,x,y,z,f,mode,model,flags,...)
+end
+local drivingGuard={owner=owner,ped=guard,ride=guardRide,cast=cast,ai="drive",mode="follow",armed=false,
+    elapsed=0,phase_time=0,command_time=99,spec={speed=18,label="car"}}
+assert(not ai.dispatch(drivingGuard,.5) and guardDriveSpeeds[1]==51,"guard uses actual maximum on cruise")
+rideX=120;assert(not ai.dispatch(drivingGuard,.5) and guardDriveSpeeds[2]==9,"guard slows only on final approach")
+rideX=131;assert(not ai.dispatch(drivingGuard,.5) and #guardDriveSpeeds==2,"no oscillation around approach threshold")
+rideX=140;assert(not ai.dispatch(drivingGuard,.5) and guardDriveSpeeds[3]==51,"guard resumes vehicle-specific cruise")
+vise.native.call=previousNative;roadOffset=previousOffset
 local center={x=100,y=200,z=30}
 local function patrolMember(ped)
     return {ped=ped,post=center,goal=center,command=99,patrol_wait=0}

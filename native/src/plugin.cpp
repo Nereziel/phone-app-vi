@@ -172,7 +172,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* api,vise_plugin_info_v1* info){
     if(s!=VISE_OK){api->unsubscribe_event(api->ctx,profile_sub);api->unsubscribe_event(api->ctx,hello_sub);host=nullptr;return s;}
     s=api->register_tick(api->ctx,on_tick,nullptr,&tick);
     if(s!=VISE_OK){api->unsubscribe_event(api->ctx,cancel_sub);api->unsubscribe_event(api->ctx,profile_sub);api->unsubscribe_event(api->ctx,hello_sub);host=nullptr;return s;}
-    *info={sizeof(*info),VISE_ABI_MAJOR,VISE_ABI_MINOR,view("Vice Services"),view("1.0.5"),view("Vice Services")};
+    *info={sizeof(*info),VISE_ABI_MAJOR,VISE_ABI_MINOR,view("Vice Services"),view("1.0.6"),view("Vice Services")};
     log(VISE_LOG_INFO,"Vice Services ASI initialized");
     return VISE_OK;
 }

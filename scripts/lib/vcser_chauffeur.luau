@@ -52,7 +52,8 @@ local function free(c,i)
     return read("VEHICLE::IS_VEHICLE_SEAT_FREE","h,i32->b",c.car,i)==true
 end
 local function stopped(c)
-    return (read("ENTITY::GET_ENTITY_SPEED","h->f32",c.car) or math.huge)<0.5
+    local s=read("ENTITY::GET_ENTITY_SPEED","h->f32",c.car)
+    return type(s)=="number" and s>=0 and s<.5
 end
 local function passenger(c,ped)
     if not ped or vehicle(ped)~=c.car then return false end
@@ -171,25 +172,28 @@ local function reset_route(c)
     c.band,c.cruise_max=nil,nil
     Runtime.reset_arrival(c)
 end
+local function finish_stop(c)
+    if not stopped(c) or not NPC.clear_tasks(c.ped,false) then return false end
+    c.driving_task=nil
+    c.braking=false
+    c.ai_status=c.stop_status or "Waiting"
+    c.stop_status=nil
+    return true
+end
 local function stop_motion(c,message)
-    -- Clear the previous driving task only while stopped, not while moving.
-    -- A temporary brake alone can otherwise let an old route resume.
+    -- Route intent and the native task have different lifetimes. Do not
+    -- resume until the old task has been cleared while the car is stopped.
     if not c.braking then brake(c) end
     c.braking=true
     c.stop_status=message
-    if stopped(c) then
-        NPC.clear_tasks(c.ped,false)
-        c.braking=false
-        c.ai_status=message
-        c.stop_status=nil
-    else c.ai_status="Stopping" end
+    if not finish_stop(c) then c.ai_status="Stopping" end
 end
 local function halt(c,message)
     reset_route(c)
     stop_motion(c,message=="Stopping" and "Waiting" or message)
 end
 local function pause(c,message)
-    if c.goal or not stopped(c) then
+    if c.driving_task or c.goal or not stopped(c) then
         c.goal=nil;c.band=nil
         Runtime.reset_arrival(c)
         stop_motion(c,message)
@@ -264,13 +268,7 @@ function Driver.tick(c,dt)
     local elapsed=c.poll_elapsed;c.poll_elapsed=0
     c.poll=0.5
     if seat(c,-1)~=c.ped then return c.ending and "Chauffeur dismissed" or "Driver left car" end
-    if c.braking then
-        if not stopped(c) then brake(c); return end
-        NPC.clear_tasks(c.ped,false)
-        c.braking=false
-        c.ai_status=c.stop_status or "Waiting"
-        c.stop_status=nil
-    end
+    if c.braking and not finish_stop(c) then brake(c);return end
     if c.ending then
         if not stopped(c) then brake(c); return end
         c.ai_status="Driver leaving"
@@ -312,7 +310,7 @@ function Driver.tick(c,dt)
         c.ped,c.car,q.x,q.y,q.z,Driving.target(c.cruise_max,band),0,"0x0000000000000000",Driving.flags(c.transport),q.roadside and 3.0 or 6.0,2.0) then
         halt(c,"Route unavailable");return
     end
-    c.goal=q;c.band=band
+    c.goal=q;c.band=band;c.driving_task=true
     if watch=="retry" then c.ai_status="Recalculating route" end
 end
 

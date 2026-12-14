@@ -2,7 +2,7 @@
 
 ![Vice Services app icon](scripts/icons/vice_services.png)
 
-Vice Services 1.0.5 is a hybrid VISE phone app and required native Windows x64 ASI. It provides personal protection, fixed-zone security, chauffeur and medical callouts.
+Vice Services 1.0.6 is a hybrid VISE phone app and required native Windows x64 ASI. It provides personal protection, fixed-zone security, chauffeur and medical callouts.
 
 ## Installation
 
@@ -23,12 +23,12 @@ Set medical_price and show_medical_blips in scripts/vice_services.luau. Requires
 ## Chauffeur
 
 1. Park outside. Stay in the car and order **Chauffeur** in Vice Services. The selected car is the one you occupy. Ownership is not verified. A following bodyguard needs a second passenger seat.
-2. Select Relaxed, Normal or Express (target speeds 10, 15 or 21 m/s, subject to traffic). Confirm and exit the driver seat. The driver approaches on foot and boards. Leave the car stopped.
+2. Select Relaxed, Normal or Express. All three use the car's estimated maximum as the cruise task request; Relaxed omits lane-change and shortcut flags, Normal enables lane changes, Express also enables shortcut links. All request stops for cars, pedestrians and traffic signals. Confirm and exit the driver seat. The driver approaches on foot and boards. Leave the car stopped.
 3. Once the driver takes the wheel, use **Board as passenger** within 12 m or enter manually. The bank charge ($350 for 20 minutes by default) requires both driver and customer to be seated. Cancel before activation or let the 90-second handoff expire without a charge.
-4. Set a map waypoint on a reachable road. Select **Drive to waypoint**. The chauffeur waits for a following bodyguard to board. Select **Stay here** in Bodyguard to travel without waiting. The driver updates the route when the destination changes by over 8 m. Removing the waypoint requests a stop.
+4. Set a map waypoint. Select **Drive to waypoint**. The driver resolves it to an exterior road within 30 m and 4 m height difference, preferring a validated roadside candidate. A distant, unstreamed waypoint can use a coarse native route until the road is resolved; an unresolved near destination is rejected. The chauffeur waits for a following bodyguard to board. Select **Stay here** in Bodyguard to travel without waiting. If a required passenger leaves, the driver brakes and waits, then resumes the current waypoint after everyone reboards. Route changes over 8 m are resolved again. Removing the waypoint or selecting Stop clears the intent.
 5. **Stop and wait** brakes where the vehicle is. **Pick me up** requests a nearby road while you are outside on foot. Keep the vehicle within streaming range. **Dismiss** and expiry request a stop before the driver exits. The script never deletes your car.
 
-Settings in scripts/vice_services.luau include chauffeur_price, chauffeur_duration (seconds) and show_chauffeur_blip. The driver uses an objective-color entity blip. The phone shows straight-line distance. The script retries a stalled drive twice before stopping. Navigation, braking, passenger entry, model availability, marker appearance and vehicle retention still need live verification. Reloading mid-trip can interrupt cleanup.
+Settings in scripts/vice_services.luau include chauffeur_price, chauffeur_duration (seconds) and show_chauffeur_blip. The driver uses an objective-color entity blip. The phone shows straight-line distance. The script retries a stalled drive twice before stopping. It uses a 500 ms observation cadence, cached road targets, staged approach requests (18 m/s within 55 m, 9 m/s within 28 m, never above the vehicle estimate), and clears old driving tasks only while stopped. Roadside candidates are not guaranteed legal, unoccupied or reachable parking spots. Navigation, actual cruise speed, braking, roadside stopping, passenger entry, model availability, marker appearance and vehicle retention still need live verification. Reloading mid-trip can interrupt cleanup.
 
 ## Protection
 
@@ -57,7 +57,7 @@ Arrival watchdogs observe real displacement rather than repeatedly restarting na
 | Scooter | 10% | Boomazoom mobility scooter |
 | On foot | Fallback or manual | Private security bodyguard |
 
-The dispatcher chooses the category and a random starting model from its pool automatically. The phone no longer asks for an arrival vehicle. Vehicle models are checked through VISE. Bodyguard vehicle staging is 50–55 m from the customer to stay within the bounded nearby-vehicle snapshot area. Pedestrian staging is 50–150 m horizontally, preferentially roadside, with no near-player fallback. If no usable vehicle/road is found, the dispatcher attempts a distant pedestrian arrival. No camera-visibility guarantee is made. Arrival can be cancelled before payment. The app displays the selected model and current AI state. Car and team SUV approach speed is 18 m/s (about 65 km/h), motorcycle 19 m/s (about 68 km/h); the mobility scooter retains 5 m/s. Vehicles slow to at most 9 m/s near the destination, then brake and exit safely. These are native task speed targets, not guaranteed measured speed. The existing road-driving style is retained.
+The dispatcher chooses the category and a random starting model from its pool automatically. The phone no longer asks for an arrival vehicle. Vehicle models are checked through VISE. Bodyguard vehicle staging is 50–55 m from the customer to stay within the bounded nearby-vehicle snapshot area. Pedestrian staging is 50–150 m horizontally, preferentially roadside, with no near-player fallback. If no usable vehicle/road is found, the dispatcher attempts a distant pedestrian arrival. No camera-visibility guarantee is made. Arrival can be cancelled before payment. The app displays the selected model and current AI state. All Bodyguard, Backup, Medical outbound and Chauffeur route tasks read the actual vehicle's estimated maximum speed through the documented native. The earlier role speeds remain fallback values only when the estimate is missing or invalid. Response vehicles use the final 28 m approach band (at most 9 m/s), since the normal staging distance is only 50–55 m. All bands have 8 m exit hysteresis; slower vehicles are never requested to exceed their estimate. Response uses Express lane-change and shortcut flags with traffic/pedestrian stop flags. These are native task requests, not guaranteed measured speed; no vehicle power, handling or physics is modified. Ambulance departure after treatment keeps the existing low-speed wander task.
 
 ## Orders and pricing
 
