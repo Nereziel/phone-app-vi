@@ -749,8 +749,11 @@ frame();assert(worldText=="Stay here")
 focus=owner;worldPressed=true;frame();assert(not worldText and worldRemoves==1 and worldModes==2,"no command after focus loss")
 worldPressed=false;focus=guardPed;frame();assert(worldText=="Stay here")
 phoneOpen=true;opening=true;frame();assert(not worldText,"phone closes world prompt")
--- Opening the phone resets its page; continue from the service list.
-if row("Services") then select("Services") end
+-- Opening the phone resets its page. Confirm the current mode in its detail
+-- page before returning to the service list.
+assert(row("Services") and row("Services").kind=="header","reopened on service list")
+select("Bodyguard");assert(row("Stay here") and row("Dismiss"),"world mode synchronized with phone")
+select("Services")
 customerInterior=12
 select("Backup");change("Duration",3);change("Patrol radius",3)
 assert(row("Pay by bank").detail=="$2400")
