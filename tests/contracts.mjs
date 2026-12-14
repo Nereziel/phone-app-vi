@@ -183,7 +183,7 @@ assert(not released[survivor])
 `)
 
 await run("Backup drives four members to an indoor order before readiness",`
-local function scenario(capacity,occupied,cancel,death)
+local function scenario(capacity,occupied,cancel,death,blocked)
     local owner,car=string.rep("p",16),string.rep("v",16)
     local zero=string.rep(string.char(0),16)
     local center={x=100,y=200,z=30}
@@ -193,6 +193,7 @@ local function scenario(capacity,occupied,cancel,death)
     local requests,spawns,drives,exits,releases=0,0,0,0,0
     local slowed=false
     local pending,queued,walks=nil,nil,{}
+    local walkCount={}
     local function interior(p)
         if not p then return nil end
         return (p.x-100)^2+(p.y-200)^2<23^2 and 12 or 0
@@ -230,10 +231,10 @@ local function scenario(capacity,occupied,cancel,death)
             if n=="PED::GET_VEHICLE_PED_IS_USING" then return seatFor[a]~=nil and car or zero end
             if n=="TASK::TASK_VEHICLE_DRIVE_TO_COORD" then
                 assert(a==seated[-1] and b==car and seated[0] and seated[1] and seated[2],"all four seated before driving")
-                if drives==0 then assert(f>=17 and f<=22,"brisk approach cruise speed")
+                if drives==0 or blocked=="drive" then assert(f>=17 and f<=22,"brisk approach cruise speed")
                 else assert(f>=7 and f<=10,"slow approach before parking");slowed=true end
                 drives+=1;carGoal={x=c,y=d,z=e};assert(interior(carGoal)==0 and distance(carGoal,coords[car])>=12,"drive to distinct outdoor destination")
-                carSpeed=8;return
+                carSpeed=blocked=="drive" and 0 or 8;return
             end
             if n=="TASK::TASK_VEHICLE_TEMP_ACTION" then carSpeed=0;return end
             if n=="TASK::TASK_LEAVE_ANY_VEHICLE" then
@@ -242,7 +243,9 @@ local function scenario(capacity,occupied,cancel,death)
             end
             if n=="TASK::TASK_GO_TO_COORD_ANY_MEANS" then
                 assert(not seatFor[a] and exits==4,"no walking until team exits")
-                walks[a]={x=b,y=c,z=d};return
+                walks[a]={x=b,y=c,z=d};walkCount[a]=(walkCount[a] or 0)+1
+                if blocked=="reject" then error("rejected walk") end
+                return
             end
             if n=="ENTITY::SET_VEHICLE_AS_NO_LONGER_NEEDED" then releases+=1;return end
             if n=="WEAPON::GET_BEST_PED_WEAPON" then return 0x5875B5DC end
@@ -294,6 +297,15 @@ local function scenario(capacity,occupied,cancel,death)
         assert(releases==1 and drives==1,"one release and no resumed drive")
         return
     end
+    if blocked=="drive" then
+        for i=1,62 do
+            ok,why=step()
+            assert(not ok,"stalled SUV cannot activate")
+            if why then break end
+        end
+        assert(why=="Backup route blocked" and drives==3 and spawns==4 and not next(walks),"bounded drive retries; no pedestrian substitute")
+        Backup.stop(ctx);assert(releases==1);return
+    end
     local initial=coords[car]
     local distanceLeft=distance(initial,carGoal)
     local f=20/distanceLeft
@@ -302,10 +314,24 @@ local function scenario(capacity,occupied,cancel,death)
     coords[car]=carGoal
     for i=1,10 do
         ok,why=step()
+        if blocked=="reject" and why then
+            assert(not ok and why=="Backup approach unavailable","rejected task must fail without retries")
+            Backup.stop(ctx);assert(releases==1);return
+        end
         assert(not ok and not why,"no activation before patrol arrival")
         if next(walks) then break end
     end
     assert(exits==4 and releases==1 and next(walks),"park, exit, release, walk")
+    if blocked=="walk" then
+        for i=1,38 do
+            ok,why=step()
+            assert(not ok,"stalled squad cannot activate")
+            if why then break end
+        end
+        assert(why=="Backup member approach blocked" and requests==1 and spawns==4,"bounded failure without spawning again")
+        for p,count in pairs(walkCount) do assert(count==3,"initial movement plus two retries") end
+        Backup.stop(ctx);assert(releases==1);return
+    end
     for p,q in pairs(walks) do coords[p]=q end
     -- Give every member a chance to receive the first walk task.
     for i=1,4 do
@@ -321,6 +347,9 @@ scenario(2,false,false)
 scenario(3,true,false)
 scenario(3,false,true)
 scenario(3,false,false,true)
+scenario(3,false,false,false,"drive")
+scenario(3,false,false,false,"walk")
+scenario(3,false,false,false,"reject")
 `)
 
 await run("Owner loss drains accepted work without activation or replacement",`
@@ -524,6 +553,7 @@ assert(#f==1 and f[1].ped==attacker and f[1].rank==1)
 assert(calls["PED::GET_MELEE_TARGET_FOR_PED"]==firstMelee,"second order reuses candidate melee")
 assert(calls["ENTITY::GET_ENTITY_COORDS"]<=firstPos+4,"reuse candidate and customer positions")
 assert(calls["PED::GET_CLOSEST_PED"]<=firstProbes+4*5,"reuse identical owner probes")
+print("Dense mock: "..firstMelee.." candidate melee reads across both protection orders; "..calls["PED::GET_CLOSEST_PED"].." closest-ped probes total")
 assert(Protection.pick(f,center,nil,{[attacker]=2},2)==nil,"responder cap unchanged")
 near.begin_tick();calls={};focus=guard
 Protection.poll(c,.5)

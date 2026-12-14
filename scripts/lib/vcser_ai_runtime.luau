@@ -37,22 +37,23 @@ end
 -- customer is deliberately not a progress signal. Role timeouts remain.
 function Runtime.arrival_watch(actor,kind,p,dt,idle,minimum)
     if not p or type(p.x)~="number" or type(p.y)~="number" or type(p.z)~="number"
-        or p.x~=p.x or p.y~=p.y or p.z~=p.z then return "unavailable" end
+        or p.x~=p.x or p.y~=p.y or p.z~=p.z
+        or math.abs(p.x)>=1000000 or math.abs(p.y)>=1000000 or math.abs(p.z)>=1000000 then return "unavailable" end
     local s=actor.arrival_watch
     if not s or s.kind~=kind then
-        actor.arrival_watch={kind=kind,anchor=p,age=0,attempts=0}
+        actor.arrival_watch={kind=kind,anchor={x=p.x,y=p.y,z=p.z},age=0,attempts=0}
         return "start"
     end
     if s.failed then return "failed" end
     local a=s.anchor
     if (p.x-a.x)^2+(p.y-a.y)^2+(p.z-a.z)^2>=minimum^2 then
-        s.anchor=p;s.age=0
+        s.anchor={x=p.x,y=p.y,z=p.z};s.age=0
         return nil
     end
     s.age+=math.max(0,dt)
     if s.age<idle then return nil end
     if s.attempts>=2 then s.failed=true;return "failed" end
-    s.attempts+=1;s.age=0;s.anchor=p
+    s.attempts+=1;s.age=0;s.anchor={x=p.x,y=p.y,z=p.z}
     return "retry"
 end
 function Runtime.reset_arrival(actor)

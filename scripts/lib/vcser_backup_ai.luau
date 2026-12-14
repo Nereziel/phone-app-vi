@@ -244,7 +244,9 @@ local function arrival_ready(ctx,m,dt)
             m.task=nil;m.retryAt=nil;m.command=99
             if watch=="retry" then vise.log("Vice Backup: retrying member approach "..tostring(m.index)) end
         end
-        Runtime.issue(m,"arrive",math.huge,function()return walk(m.ped,m.post,2.2)end,"task","command")
+        if not Runtime.issue(m,"arrive",math.huge,function()return walk(m.ped,m.post,2.2)end,"task","command") then
+            return false,"Backup approach unavailable"
+        end
         return false
     end
     Runtime.reset_arrival(m)
