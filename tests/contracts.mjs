@@ -386,3 +386,65 @@ assert(#released==1 and released[1]=="not submitted" and advanced==1)
 assert(Cleanup.drain_cast(cast,.5) and advanced==2)
 assert(Cleanup.drain_cast(cast,.5) and advanced==2)
 `)
+
+await run("Contextual bodyguard world prompt",`
+local owner,ped,other=string.rep("p",16),string.rep("g",16),string.rep("x",16)
+local focus=ped
+local dist,alive,vehicle,sameFloor,available=2,true,false,true,true
+local display=nil
+local creates,removes,presses=0,0,0
+local pressed,removeFail,unlabeled,lost=false,false,false,false
+local api={
+    on=function(h,label)assert(h==ped);creates+=1;display=label;lost=false;return creates,unlabeled and "no text" or nil end,
+    exists=function()return display~=nil and not lost end,
+    set_text=function(id,label)assert(id==creates);display=label;return true end,
+    pressed=function()presses+=1;local p=pressed;pressed=false;return p end,
+    remove=function(id)assert(id==creates);if removeFail then return false end;removes+=1;display=nil;return true end,
+}
+local modules={prompt_helpers=api,vcser_location={together=function()return sameFloor end}}
+local function require(k)return assert(modules[k],k)end
+local vise={native={handle_valid=function()return true end,call=function(n,s,a,b,c,d)
+    if n=="ENTITY::DOES_ENTITY_EXIST" then return alive or a~=ped end
+    if n=="PED::IS_PED_DEAD_OR_DYING" then return not alive and a==ped end
+    if n=="ENTITY::GET_ENTITY_COORDS" then return a==owner and 100 or 100+dist,200,30 end
+    if n=="PED::IS_PED_IN_ANY_VEHICLE" then return vehicle end
+    if n=="0x3CD0DB1EC11E0857" then
+        assert(s=="i32,buf,b,b->b" and a==0 and c==false and d==false)
+        if not available then error("unsupported native") end
+        if focus then buffer.writestring(b,0,focus);return true end
+        return false
+    end
+    error(n)
+end}}
+local Prompt=(function()
+${mod("guard_prompt")}
+end)()
+local p=Prompt.new()
+local ctx={owner=owner,ped=ped,state="dispatch",service={id="bodyguard"},mode="follow"}
+local function tick(dt) return p:tick(ctx,owner,dt or .5) end
+assert(not tick() and creates==0,"no dispatch command")
+ctx.state="active";focus=other;assert(not tick() and creates==0)
+focus=ped;dist=6;assert(not tick() and creates==0)
+dist=5;sameFloor=false;assert(not tick() and creates==0)
+sameFloor=true;vehicle=true;assert(not tick() and creates==0)
+vehicle=false;available=false;assert(not tick() and creates==0)
+available=true;pressed=true
+assert(not tick() and display=="Stay here" and creates==1,"ignore initial completion")
+pressed=true;assert(tick()=="hold")
+ctx.mode="hold";pressed=true
+assert(not tick() and display=="Follow me" and creates==1,"ignore previous text completion")
+pressed=true;assert(tick()=="follow")
+ctx.mode="follow";assert(not tick() and display=="Stay here")
+focus=nil;pressed=true;removeFail=true
+assert(not tick() and p.id==1,"retain failed removal without command")
+focus=ped;assert(not tick() and creates==1,"no duplicate after failed removal")
+removeFail=false;assert(not tick() and creates==2 and display=="Stay here")
+lost=true;assert(not tick() and creates==3,"recover dropped prompt")
+ctx.state="replacing";assert(not tick() and not p.id and not display)
+ctx.state="active";unlabeled=true
+assert(not tick() and not display and not p.id,"no unlabeled command")
+unlabeled=false;tick(1);assert(display=="Stay here")
+alive=false;assert(not tick() and not display)
+alive=true;tick(1);assert(display)
+assert(p:clear() and not display)
+`)

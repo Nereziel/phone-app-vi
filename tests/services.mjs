@@ -605,6 +605,10 @@ local owner=string.rep("p",16)
 local funds=10000
 local debits={}
 local tick,phone,ctxGuard,ctxBackup
+local guardPed=string.rep("g",16)
+local phoneOpen=true
+local focus,worldText,worldPressed=nil,nil,false
+local worldCreates,worldRemoves,worldModes=0,0,0
 local opening=true
 local ready=false
 local fail=false
@@ -617,6 +621,13 @@ local vise={
     native={available=function()return true end,handle_valid=function()return true end,
         call=function(n,s,a,b)
             if n=="PLAYER::PLAYER_PED_ID" then return owner end
+            if n=="0x3CD0DB1EC11E0857" then
+                assert(s=="i32,buf,b,b->b" and a==0)
+                if focus then buffer.writestring(b,0,focus);return true end
+                return false
+            end
+            if n=="PED::IS_PED_IN_ANY_VEHICLE" then return false end
+            if n=="ENTITY::GET_ENTITY_COORDS" then return a==owner and 100 or 102,200,30 end
             if n=="ENTITY::DOES_ENTITY_EXIST" then return true end
             if n=="PED::IS_PED_DEAD_OR_DYING" then return a==owner and customerDead end
             if n=="VISE::_ADD_CASH" then
@@ -626,7 +637,7 @@ local vise={
             end
         end},
     gameui={available=function()return true end,picture_load=function()return "icon" end,
-        phone={is_open=function()return true end,app_add=function()return 1 end,
+        phone={is_open=function()return phoneOpen end,app_add=function()return 1 end,
             app_poll=function()
                 if opening then opening=false; return 1 end
             end,app_remove=noOp}},
@@ -660,19 +671,26 @@ modules.vcser_display={frame=function()return true end,close=noOp}
 modules.vcser_phone_input={capture=noOp,is_capturing=function()return false end,handle=noOp,released=function()return true end}
 modules.world_nav={tick=noOp}
 modules.vcser_markers={sync=noOp,clear=noOp}
-modules.vcser_location={of=function()return customerInterior end}
+modules.vcser_location={of=function()return customerInterior end,together=function()return true end}
 modules.vcser_nearby={begin_tick=noOp}
+modules.prompt_helpers={on=function(ped,label)assert(ped==guardPed);worldCreates+=1;worldText=label;return worldCreates end,
+    exists=function()return worldText~=nil end,set_text=function(_,label)worldText=label;return true end,
+    pressed=function()local pressed=worldPressed;worldPressed=false;return pressed end,
+    remove=function()worldRemoves+=1;worldText=nil;return true end}
+modules.vcser_guard_prompt=(function()
+${mod("guard_prompt")}
+end)()
 local function dispatch(c)
     if fail then return false,"Requested equipment unavailable" end
     return ready
 end
-modules.vcser_bodyguard_ai={begin=function(c)ctxGuard=c;c.mode="follow" end,dispatch=dispatch,tick=function()
+modules.vcser_bodyguard_ai={begin=function(c)ctxGuard=c;c.mode="follow";c.ped=guardPed end,dispatch=dispatch,tick=function()
     if guardDead then guardDead=false;return "Bodyguard lost","confirmed_dead" end
 end,stop=noOp,drain=function(c)
     assert(c.cancelled)
     c.drainCount=(c.drainCount or 0)+1
     return c.drainCount>=2
-end,cancel=function(c)c.cancelled=true end,set_mode=function(c,m)c.mode=m end}
+end,cancel=function(c)c.cancelled=true end,set_mode=function(c,m)c.mode=m;worldModes+=1 end}
 modules.vcser_backup_ai={radii={"40 m","60 m","90 m"},begin=function(c)ctxBackup=c end,dispatch=dispatch,tick=noOp,stop=noOp,cancel=noOp,relocate=noOp}
 modules.vcser_chauffeur={styles={"Normal","Fast"},begin=noOp,dispatch=dispatch,tick=noOp,stop=noOp,cancel=noOp,command=noOp}
 modules.vcser_medical={begin=noOp,dispatch=dispatch,tick=noOp,stop=noOp,cancel=noOp}
@@ -721,7 +739,18 @@ assert(row("Pay by bank").detail=="$600")
 select("Pay by bank")
 ready=true;frame();frame()
 assert(#debits==1 and debits[1]==-600 and ctxGuard.remaining==1199.5 and ctxGuard.paid_amount==600)
-select("Services")
+assert(row("Stay here") and row("Dismiss"),"phone controls retained")
+focus=guardPed;frame();assert(not worldText,"no world command while phone open")
+phoneOpen=false;frame();assert(worldText=="Stay here" and worldCreates==1)
+worldPressed=true;frame();assert(ctxGuard.mode=="hold" and worldModes==1)
+frame();assert(worldText=="Follow me" and worldCreates==1,"same prompt gets new text")
+worldPressed=true;frame();assert(ctxGuard.mode=="follow" and worldModes==2)
+frame();assert(worldText=="Stay here")
+focus=owner;worldPressed=true;frame();assert(not worldText and worldRemoves==1 and worldModes==2,"no command after focus loss")
+worldPressed=false;focus=guardPed;frame();assert(worldText=="Stay here")
+phoneOpen=true;opening=true;frame();assert(not worldText,"phone closes world prompt")
+-- Opening the phone resets its page; continue from the service list.
+if row("Services") then select("Services") end
 customerInterior=12
 select("Backup");change("Duration",3);change("Patrol radius",3)
 assert(row("Pay by bank").detail=="$2400")

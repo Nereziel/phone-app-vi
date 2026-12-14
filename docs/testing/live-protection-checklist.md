@@ -27,3 +27,5 @@ All items below require the actual installed runner. Offline tests and Windows c
 - [ ] Review vise.log for native faults, repeated debits, orphaned NPCs and stale task/marker cleanup.
 
 Known limitations: no stable general-purpose item grant or transaction-history API; asynchronous spawn ownership remains inferred; health/armor support varies by model and runner. No live runner is available in this implementation environment.
+
+- [ ] Focus on the active bodyguard within 5 m, both on foot; one native world prompt shows Stay here while following and Follow me while holding. Confirm both presses work repeatedly, and phone controls stay synchronized. Focus away, open phone, leave range/floor, enter a vehicle, expire/dismiss the order, replace the guard, die, or unload: the prompt must disappear and never issue a stale command. Normal NPC Greet/Threat remain unchanged; confirm no conflict with other world prompts. Dismiss remains phone-only.

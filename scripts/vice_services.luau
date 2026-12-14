@@ -18,6 +18,8 @@ local PhoneInput = require("vcser_phone_input")
 local WorldNav = require("world_nav")
 local Markers = require("vcser_markers")
 local Location = require("vcser_location")
+local GuardPrompt = require("vcser_guard_prompt")
+local guardPrompt = GuardPrompt.new()
 
 local CONFIG = {
     -- Nil chooses a random validated private-security model. A model name or
@@ -29,6 +31,7 @@ local CONFIG = {
     duration = 600, -- base rate period (10 minutes)
     rifle_loadout = nil, -- optional independently verified rifle collection hash/name; not a weapon spec key
     armed = true, -- keep suitable personal weapons or request standard loadout
+    bodyguard_world_commands = true, -- contextual Stay here / Follow me on focused guard
     native_buddy_follow = true, -- use engine companion movement with bounded scripted fallback
     proactive_defense = true, -- react to hostile relationships before damage
     defend_wanted_police = false, -- false: neutral police require confirmed attack evidence
@@ -168,6 +171,11 @@ local function request(service,term,gear,option)
     manager:request(service,quote,service.id=="bodyguard" and CONFIG.bodyguard_diagnostic)
 end
 local function advance(ctx,dt) manager:advance(ctx,dt) end
+local function set_guard_mode(ctx,mode)
+    if not ctx or ctx~=orders.bodyguard or ctx.state~="active" or ctx.owner~=player() then return end
+    local ok,err=pcall(ctx.service.set_mode,ctx,mode)
+    if not ok then notice("Mode change failed");vise.log(tostring(err)) else dirty=true end
+end
 
 local function action(label, detail, cb)
     return { kind = "action", label = label, detail = detail, on_select = cb }
@@ -314,7 +322,7 @@ local function rebuild()
             end
             if order.service.set_mode then
                 local hold = order.mode == "hold"
-                table.insert(rows, action(hold and "Follow me" or "Wait here", nil, function()
+                table.insert(rows, action(hold and "Follow me" or "Stay here", nil, function()
                     pending_action = {kind = "mode", id = id, mode = hold and "follow" or "hold"}
                 end))
             end
@@ -415,8 +423,7 @@ vise.on_tick(function(dt)
                 local ok,err=pcall(ctx.service.cancel,ctx)
                 if not ok then finish(ctx,"Cancellation failed"); vise.log(tostring(err)) else dirty=true end
             elseif cmd.kind == "mode" and ctx and ctx.state == "active" and ctx.service.set_mode then
-                local ok,err=pcall(ctx.service.set_mode,ctx,cmd.mode)
-                if not ok then notice("Mode change failed"); vise.log(tostring(err)) else dirty=true end
+                set_guard_mode(ctx,cmd.mode)
             elseif cmd.kind == "relocate" and ctx and ctx.state == "active" and ctx.service.relocate then
                 local ok, moved, reason = pcall(ctx.service.relocate,ctx)
                 notice(ok and moved and "Zone moved" or (ok and reason or "Could not move zone"))
@@ -440,15 +447,20 @@ vise.on_tick(function(dt)
                 if not ok then vise.log("Vice Services markers: "..tostring(err)); ctx.markerTimer=5 end
             end
         end
+        -- Run only after contract advance (expiry/death/replacement may have
+        -- removed the old guard). The phone owns input while it is open.
+        local guard=CONFIG.bodyguard_world_commands and can_phone and not phone_open and not app.visible and orders.bodyguard or nil
+        local mode=guardPrompt:tick(guard,guard and player() or nil,dt)
+        if mode then set_guard_mode(guard,mode) end
         WorldNav.tick()
         refresh = refresh - dt
         if refresh <= 0 then
             refresh = 1
             if app.visible then balance = Payments.balance(); dirty = true end
         end
-    elseif pending_action then
-        pending_action = nil
-        notice("Game natives unavailable")
+    else
+        guardPrompt:clear()
+        if pending_action then pending_action = nil;notice("Game natives unavailable") end
     end
 
     input_delay = math.max(0, input_delay - dt)
@@ -471,6 +483,7 @@ vise.on_tick(function(dt)
 end)
 
 vise.on_unload(function()
+    guardPrompt:clear()
     close_display()
     if vise.native.available() then
         for _,service in ipairs(services) do
