@@ -468,6 +468,7 @@ local function brake(ctx)
 end
 local function foot_arrival(ctx)
     state(ctx,"walk","Walking to you")
+    Runtime.reset_arrival(ctx)
     ctx.last_goal=nil
 end
 local function stop_ride(ctx)
@@ -671,23 +672,27 @@ function AI.dispatch(ctx,dt)
         if is_driver(ctx.ped,ctx.ride) then
             call("VEHICLE::SET_VEHICLE_ENGINE_ON","h,b,b,b->",ctx.ride,true,true,false)
             state(ctx,"drive","En route by "..ctx.spec.label)
-            ctx.last_goal=nil; ctx.stalled=0; ctx.last_distance=nil
+            ctx.last_goal=nil; Runtime.reset_arrival(ctx)
         elseif ctx.phase_time>5 then release_vehicle(ctx); ctx.actual_transport="On foot"; ctx.vehicle_name=nil; foot_arrival(ctx) end
     elseif ctx.ai=="drive" then
         if not alive(ctx.ped) then return false,"Bodyguard lost before arrival" end
         if not is_driver(ctx.ped,ctx.ride) then release_vehicle(ctx); ctx.actual_transport="On foot"; ctx.vehicle_name=nil; foot_arrival(ctx); return false end
-        local d=distance(pos(ctx.ride),p)
+        local vehiclePos=pos(ctx.ride)
+        local d=distance(vehiclePos,p)
         if d<14 or (ctx.command_time>=2 and Location.of(ctx.owner)~=0) then stop_ride(ctx)
-        elseif ctx.last_goal and (d<=28)~=ctx.arrival_slow and ctx.command_time>=.5 then
-            if drive_to(ctx,p) then ctx.last_goal=p;ctx.command_time=0 else stop_ride(ctx) end
-        elseif ctx.command_time>=2 or not ctx.last_goal then
-            local progressed=ctx.last_distance and ctx.last_distance-d>2
-            ctx.stalled=progressed and 0 or ctx.stalled+ctx.command_time
-            ctx.last_distance=d; ctx.command_time=0
-            if ctx.stalled>14 or ctx.phase_time>75 then
+        else
+            local watch=Runtime.arrival_watch(ctx,"drive",vehiclePos,dt,10,1.5)
+            if watch=="failed" or watch=="unavailable" or ctx.phase_time>75 then
+                -- Brake and exit only after stopping; continue with the same guard.
+                trace("vehicle approach blocked; parking for pedestrian continuation")
                 stop_ride(ctx)
-            elseif not ctx.last_goal or distance(ctx.last_goal,p)>8 or ctx.stalled>4 then
-                if drive_to(ctx,p) then ctx.last_goal=p else stop_ride(ctx) end
+            elseif watch=="start" or watch=="retry" or not ctx.last_goal
+                or ((d<=28)~=ctx.arrival_slow and ctx.command_time>=.5)
+                or (ctx.command_time>=2 and distance(ctx.last_goal,p)>8) then
+                if drive_to(ctx,p) then
+                    ctx.last_goal=p;ctx.command_time=0
+                    if watch=="retry" then ctx.ai_status="Recalculating vehicle route" end
+                else stop_ride(ctx) end
             end
         end
     elseif ctx.ai=="park" then
@@ -702,23 +707,27 @@ function AI.dispatch(ctx,dt)
         if ctx.phase_time>12 then return false,"Could not park safely" end
     elseif ctx.ai=="walk" then
         if not alive(ctx.ped) then return false,"Bodyguard lost before arrival" end
-        local d=distance(pos(ctx.ped),p)
+        local g=pos(ctx.ped)
+        local d=distance(g,p)
+        if not g then return false,"Bodyguard position unavailable" end
         if not ctx.diagnostic then maintain_alliance(ctx,dt,false) end
         if ctx.hostileRelation or (ctx.allianceFailures or 0)>=2 then return false,"Bodyguard alliance lost" end
         if ctx.diagnostic then
             -- Exercise only the basic follow task; never activate or bill a diagnostic.
-            if not ctx.last_goal or ctx.command_time>=3 then
-                ctx.command_time=0; ctx.last_goal=p
+            if d<=5 then trace("diagnostic reached customer"); return false,"Diagnostic completed" end
+            local watch=Runtime.arrival_watch(ctx,"diagnostic_walk",g,dt,6,.7)
+            if watch=="failed" or watch=="unavailable" then return false,"Diagnostic approach blocked" end
+            if watch then
                 if not follow(ctx.ped,ctx.owner,true) then return false,"Diagnostic follow failed" end
                 trace("diagnostic follow accepted; distance="..tostring(math.floor(d)))
             end
-            if d<=5 then trace("diagnostic reached customer"); return false,"Diagnostic completed" end
             if ctx.phase_time>105 then return false,"Diagnostic arrival timed out" end
             return false
         end
         local v=vehicle_of(ctx.owner)
         local gv=vehicle_of(ctx.ped)
         if v and gv==v then
+            Runtime.reset_arrival(ctx)
             local ready,reason=equipment_ready(ctx)
             if not ready then return false,reason end
             if not ctx.allied then return false,"Bodyguard alliance unavailable" end
@@ -729,10 +738,11 @@ function AI.dispatch(ctx,dt)
             tracing=false
             return true
         end
-        if d<=5 and Location.together(ctx.owner,ctx.ped,p,pos(ctx.ped)) and not gv and not v then
-            if ctx.command_time>=3 or not ctx.last_goal then
+        if d<=5 and Location.together(ctx.owner,ctx.ped,p,g) and not gv and not v then
+            Runtime.reset_arrival(ctx)
+            if not ctx.arrival_at_customer then
                 if not follow(ctx.ped,ctx.owner,false) then return false,"Follow task unavailable" end
-                ctx.command_time=0; ctx.last_goal=p
+                ctx.arrival_at_customer=true
             end
             local ready,reason=equipment_ready(ctx)
             if not ready then return false,reason end
@@ -744,18 +754,28 @@ function AI.dispatch(ctx,dt)
             tracing=false
             return true
         end
-        -- If the customer is in a stationary vehicle, try boarding a free seat.
+        ctx.arrival_at_customer=nil
+        -- A full stationary customer car is an intentional wait, not a stall.
         if v and d<=10 and (speed(v) or math.huge)<1 then
-            if ctx.command_time>=2 then
-                ctx.command_time=0
-                local seat=free_passenger_seat(v)
-                if seat~=nil then
-                    call("TASK::TASK_ENTER_VEHICLE","h,h,i32,i32,f32,i32->",
-                        ctx.ped,v,5000,seat,1.0,0)
+            local seat=free_passenger_seat(v)
+            if seat==nil then
+                Runtime.reset_arrival(ctx);ctx.ai_status="Waiting for a passenger seat"
+            else
+                local watch=Runtime.arrival_watch(ctx,"board:"..v,g,dt,8,.7)
+                if watch=="failed" or watch=="unavailable" then return false,"Bodyguard boarding blocked" end
+                if watch then
+                    if not call("TASK::TASK_ENTER_VEHICLE","h,h,i32,i32,f32,i32->",
+                        ctx.ped,v,5000,seat,1.0,0) then return false,"Boarding task unavailable" end
+                    ctx.ai_status=watch=="retry" and "Retrying boarding" or "Boarding your vehicle"
                 end
             end
-        elseif ctx.command_time>=3 or not ctx.last_goal then
-            ctx.command_time=0; ctx.last_goal=p; follow(ctx.ped,ctx.owner,true)
+        else
+            local watch=Runtime.arrival_watch(ctx,"walk",g,dt,6,.7)
+            if watch=="failed" or watch=="unavailable" then return false,"Bodyguard approach blocked" end
+            if watch then
+                if not follow(ctx.ped,ctx.owner,true) then return false,"Follow task unavailable" end
+                ctx.ai_status=watch=="retry" and "Retrying pedestrian route" or "Walking to you"
+            end
         end
         if ctx.phase_time>105 then return false,"Could not reach you" end
     end

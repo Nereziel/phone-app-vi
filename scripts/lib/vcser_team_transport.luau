@@ -4,6 +4,7 @@
 local Spawn=require("vcser_vehicle_spawn")
 local Road=require("vcser_road")
 local Location=require("vcser_location")
+local Runtime=require("vcser_ai_runtime")
 local Team={}
 local ZERO=string.rep("\0",16)
 local MODELS={
@@ -252,7 +253,8 @@ function Team.trip(ctx,dt)
         if not all_seated(ctx) or not stopped(ctx) then return false,"Team not seated safely" end
         if not call("VEHICLE::SET_VEHICLE_ENGINE_ON","h,b,b,b->",ctx.ride,true,true,false) then return false,"Backup engine unavailable" end
         if not drive(ctx) then return false,"Backup route unavailable" end
-        t.last_distance=dist(pos(ctx.ride),t.goal);t.stalled=0
+        Runtime.reset_arrival(t)
+        Runtime.arrival_watch(t,"team_drive",pos(ctx.ride),0,10,1.5)
         phase(ctx,"drive","Team en route")
         t.command=0
         return false
@@ -264,14 +266,14 @@ function Team.trip(ctx,dt)
         if d<=7 and dist(p,t.start)>=10 and Location.of(ctx.ride)==0 then
             brake(ctx);phase(ctx,"park","Parking team SUV")
         elseif t.age>70 then return false,"Backup drive timed out"
-        elseif d<=25 and not t.slow then
-            if not drive(ctx,true) then return false,"Backup approach unavailable" end
-            t.command=0
-        elseif t.command>=2 then
-            t.stalled=d<t.last_distance-1 and 0 or t.stalled+t.command
-            t.last_distance=d;t.command=0
-            if t.stalled>16 then return false,"Backup route blocked" end
-            if t.stalled>4 and not drive(ctx,d<=25) then return false,"Backup route unavailable" end
+        else
+            local watch=Runtime.arrival_watch(t,"team_drive",p,dt,10,1.5)
+            if watch=="failed" or watch=="unavailable" then return false,"Backup route blocked" end
+            if watch=="retry" or (d<=25 and not t.slow) then
+                if not drive(ctx,d<=25) then return false,"Backup route unavailable" end
+                t.command=0
+                if watch=="retry" then ctx.ai_status="Retrying team SUV route" end
+            end
         end
         return false
     elseif t.phase=="park" then

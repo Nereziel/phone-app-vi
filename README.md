@@ -2,7 +2,7 @@
 
 ![Vice Services app icon](scripts/icons/vice_services.png)
 
-Vice Services 1.0.4 is a hybrid VISE phone app and required native Windows x64 ASI. It provides personal protection, fixed-zone security, chauffeur and medical callouts.
+Vice Services 1.0.5 is a hybrid VISE phone app and required native Windows x64 ASI. It provides personal protection, fixed-zone security, chauffeur and medical callouts.
 
 ## Installation
 
@@ -32,11 +32,11 @@ Settings in scripts/vice_services.luau include chauffeur_price, chauffeur_durati
 
 ## Protection
 
-Bodyguard and Backup share vcser_protection.luau. Both poll for damage and melee targets about every 150 ms (75 ms while known threats remain), copy a bounded nearby-player NPC list every 450 ms (300 ms during threats) when supported, and remember confirmed attackers for three seconds. Saturated/unavailable lists and remote patrol posts use bounded closest-ped probes instead. The scanner checks the attacker against the customer and service members. Aiming at a bystander alone does not count. Customer threats take priority. Patrol members cover separate sectors and assign up to two nearest responders per target, leaving other members on patrol when possible. They use ally settings without joining the follow group.
+Bodyguard and Backup share vcser_protection.luau. Both poll for damage and melee targets about every 150 ms (75 ms while known threats remain), copy a bounded nearby-player NPC list every 450 ms (300 ms during threats) when supported, and remember confirmed attackers for three seconds. Saturated/unavailable lists and remote patrol posts use bounded closest-ped probes instead. The scanner checks the attacker against the customer and service members. Candidate coordinates, interior, liveness, player classification and melee target are sampled once per scan and shared across protection orders within a single script tick; identical closest-ped probes share copied results. The owner is checked first, and equal/lower priority queries stop after evidence is found. Backup reuses member positions/interiors and enforces the two-responder cap without allocating a list per responder. Fresh damage polling, eligibility before combat tasks, zone checks and independent vehicle ownership snapshots are unchanged. No scan frequency or radius is reduced; actual frame-time improvement requires live profiling. Aiming at a bystander alone does not count. Customer threats take priority. Patrol members cover separate sectors and assign up to two nearest responders per target, leaving other members on patrol when possible. They use ally settings without joining the follow group.
 
 Both services check the customer's immediate area about every 150 ms and cache the last wide candidate set. The proactive relationship policy can be disabled with `CONFIG.proactive_defense = false`; `CONFIG.defend_wanted_police = false` disables the wanted-level-only rule, while confirmed attacks still count. They can intervene before damage for relationship 4 within 25 m or relationship 5 within 45 m. Confirmed threats to an escort customer or guard are eligible within 60 m of either; held guards and Backup retain their fixed boundaries. Wanted-level-only police response is disabled by default (explicit opt-in). These are maximum distances for sampled NPCs, not guaranteed detection radii. The documented player-relative nearby list reaches about 50–66 m with at most 32 entries. When it is unavailable or saturated, wide scans supplement local probes with alternating cardinal/diagonal probes at 36 and 54 m around the customer. Direct attacks take priority. Backup protects the customer only while both customer and target are inside the patrol zone. Members keep patrolling and defending themselves when the customer leaves.
 
-The design draws on [Kerosene](https://github.com/ACDevkit/Kerosene/blob/HEAD/src/bodyguards.cpp) for threat memory and assignments and [WorldSmith](https://git.gtahub.st/WorldSmith/WorldSmithTrainerVI/src/branch/main/core/src/people.rs) for melee checks and target registration. Nearby probes are bounded. Check vise.log for "Vice protection v8 loaded". Task acceptance only confirms the script call. Verify the NPC response in game.
+The design draws on [Kerosene](https://github.com/ACDevkit/Kerosene/blob/HEAD/src/bodyguards.cpp) for threat memory and assignments and [WorldSmith](https://git.gtahub.st/WorldSmith/WorldSmithTrainerVI/src/branch/main/core/src/people.rs) for melee checks and target registration. Nearby probes are bounded. Check vise.log for "Vice protection v9 loaded". Task acceptance only confirms the script call. Verify the NPC response in game.
 
 ## Location and map
 
@@ -46,6 +46,9 @@ The design draws on [Kerosene](https://github.com/ACDevkit/Kerosene/blob/HEAD/sr
 - Backup accepts indoor and outdoor zones, including explicit relocation. Indoor posts are compact and separated, within the selected interior and floor; guards and threats in other interiors or on another floor are excluded. The initial Backup squad uses a shared SUV and disembarks at an exterior road node. Bodyguard pedestrian approaches and individual Backup replacements prefer roadside navmesh points and reject occupied ones. Only outdoor pedestrian approaches can fall back to a distant non-road point. If interior identification, safe staging or four patrol posts fail, the order ends without payment.
 
 ## Automatic arrival
+
+Arrival watchdogs observe real displacement rather than repeatedly restarting native navigation. Bodyguard/Backup/medic pedestrian approaches retry after 6 seconds without at least 0.7 m movement; Bodyguard passenger boarding allows 8 seconds, chauffeur boarding 12 seconds. Vehicle approaches retry after 10 seconds without at least 1.5 m movement. Each continuous movement phase allows two retries; valid moving detours do not count as a stall. Bodyguard safely parks and continues on foot if the drive fails; an obstructed Backup arrival fails without charging (no silent pedestrian substitute). Other failed arrivals end without activating or charging. Existing global timeouts remain. No teleport, replacement spawn or seat override is added. Waiting for a customer to free a seat or waiting for gear at the destination is not treated as blocked movement.
+
 
 | Mode | Auto selection weight | Model pool |
 | --- | ---: | --- |

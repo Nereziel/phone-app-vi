@@ -64,8 +64,20 @@ function Nearby.copy(owner,kind)
 end
 -- Only pedestrian observations share the current tick's copy. Vehicle
 -- before/after snapshots must always be independent observations.
-local cache=nil
-function Nearby.begin_tick() cache={} end
+local cache,observations=nil,nil
+function Nearby.begin_tick()
+    cache={};observations={}
+end
+-- Scoped to one script tick; nil/false are cached too. Store only copied Lua
+-- values, not pointers, native output buffers, mutable contracts or tasks.
+function Nearby.observe(kind,key,fn)
+    if not observations or key==nil then return fn() end
+    local bucket=observations[kind]
+    if not bucket then bucket={};observations[kind]=bucket end
+    local entry=bucket[key]
+    if not entry then entry={value=fn()};bucket[key]=entry end
+    return entry.value
+end
 function Nearby.peds(owner)
     if not cache or type(owner)~="string" then return Nearby.copy(owner,"ped") end
     if not cache[owner] then cache[owner]=table.pack(Nearby.copy(owner,"ped")) end

@@ -5,6 +5,7 @@ local Spawn = require("vcser_vehicle_spawn")
 local Road = require("vcser_road")
 local Location = require("vcser_location")
 local Cleanup = require("vcser_cleanup")
+local Runtime = require("vcser_ai_runtime")
 local Medical = {}
 
 local function call(name,sig,...)
@@ -179,13 +180,20 @@ local function treatment(c,dt,p)
         if c.progress>0 then c.delay=0 end
         c.progress=0
         c.ai_status="Wait on foot near medic"
-        if c.delay<=0 then
-            call("TASK::TASK_FOLLOW_TO_OFFSET_OF_ENTITY","h,h,v3,f32,i32,f32,b,b,b,b,b->",
-                c.ped,c.owner,0,-1.2,0,2.4,-1,1.2,false,false,true,false,true)
-            c.delay=3
-        end
+        if insideCar(c.owner)==false then
+            local watch=Runtime.arrival_watch(c,"medic_walk",m,dt,6,.7)
+            if watch=="failed" or watch=="unavailable" then returning(c,"Medic approach blocked");return false end
+            if watch then
+                if not call("TASK::TASK_FOLLOW_TO_OFFSET_OF_ENTITY","h,h,v3,f32,i32,f32,b,b,b,b,b->",
+                    c.ped,c.owner,0,-1.2,0,2.4,-1,1.2,false,false,true,false,true) then
+                    returning(c,"Medic approach unavailable");return false
+                end
+                if watch=="retry" then c.ai_status="Retrying medic approach" end
+            end
+        else Runtime.reset_arrival(c) end
         return false
     end
+    Runtime.reset_arrival(c)
     if c.progress==0 then call("TASK::TASK_STAND_STILL","h,i32->",c.ped,4500) end
     c.progress+=dt
     c.ai_status="Treating: "..math.min(100,math.floor(c.progress*25)).."%"
@@ -223,18 +231,23 @@ function Medical.dispatch(c,dt)
         if d<14 or distance(ambulance,c.goal)<8 or c.time>50 then
             call("VEHICLE::SET_VEHICLE_SIREN","h,b->",c.ride,false)
             phase(c,"park","Stopping ambulance")
-        elseif c.delay<=0 then
-            local q=goal(p)
-            if not q then returning(c,"No accessible road"); return false end
-            c.ai_status="Ambulance: "..math.floor(d).." m"
-            if distance(c.goal,q)>6 or stopped(c) then
-                if not call("TASK::TASK_VEHICLE_DRIVE_TO_COORD","h,h,v3,f32,i32,u64,i32,f32,f32->",
-                    c.ped,c.ride,q.x,q.y,q.z,14.0,0,"0x0000000000000000",786603,6.0,2.0) then
-                    returning(c,"Routing unavailable"); return false
+        else
+            local watch=Runtime.arrival_watch(c,"ambulance_drive",ambulance,dt,10,1.5)
+            if watch=="failed" or watch=="unavailable" then returning(c,"Ambulance route blocked");return false end
+            if watch or c.delay<=0 then
+                local q=goal(p)
+                if not q then returning(c,"No accessible road"); return false end
+                c.ai_status="Ambulance: "..math.floor(d).." m"
+                if watch or distance(c.goal,q)>6 then
+                    if not call("TASK::TASK_VEHICLE_DRIVE_TO_COORD","h,h,v3,f32,i32,u64,i32,f32,f32->",
+                        c.ped,c.ride,q.x,q.y,q.z,14.0,0,"0x0000000000000000",786603,6.0,2.0) then
+                        returning(c,"Routing unavailable"); return false
+                    end
+                    c.goal=q
+                    if watch=="retry" then c.ai_status="Retrying ambulance route" end
                 end
-                c.goal=q
+                c.delay=3
             end
-            c.delay=3
         end
     elseif c.phase=="park" then
         if c.time>15 then returning(c,"Unable to stop safely")

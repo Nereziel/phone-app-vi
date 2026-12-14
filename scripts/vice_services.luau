@@ -1,4 +1,4 @@
--- Vice Services v1.0.4 | VISE Luau
+-- Vice Services v1.0.5 | VISE Luau
 -- Install: copy the repository scripts/ tree into <runner>/scripts/.
 -- Requires the upstream phone_app, npc_director and world_nav modules.
 local Display = require("vcser_display")

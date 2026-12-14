@@ -39,8 +39,8 @@ end
 local function alive(h)
     return exists(h) and read("PED::IS_PED_DEAD_OR_DYING","h,b->b",h,true)==false
 end
-local function pos(h)
-    if not exists(h) then return nil end
+local function pos(h,checked)
+    if not checked and not exists(h) then return nil end
     local x,y,z=read("ENTITY::GET_ENTITY_COORDS","h,b->v3",h,true)
     if finite(x) and finite(y) and finite(z) then return {x=x,y=y,z=z} end
 end
@@ -238,9 +238,16 @@ local function arrival_ready(ctx,m,dt)
     local arrived=Location.in_zone(ctx,p,Location.of(m.ped),0) and distance(p,m.post)<=4
         and ((ctx.zone_interior or 0)==0 or math.abs(p.z-m.post.z)<=1.8)
     if not arrived then
-        Runtime.issue(m,"arrive",5,function()return walk(m.ped,m.post,2.2)end,"task","command")
+        local watch=Runtime.arrival_watch(m,"post",p,dt,6,.7)
+        if watch=="failed" or watch=="unavailable" then return false,"Backup member approach blocked" end
+        if watch then
+            m.task=nil;m.retryAt=nil;m.command=99
+            if watch=="retry" then vise.log("Vice Backup: retrying member approach "..tostring(m.index)) end
+        end
+        Runtime.issue(m,"arrive",math.huge,function()return walk(m.ped,m.post,2.2)end,"task","command")
         return false
     end
+    Runtime.reset_arrival(m)
     Runtime.issue(m,"arrived",4,function()
         return call("TASK::TASK_STAND_STILL","h,i32->",m.ped,5000)
     end,"task","command")
@@ -328,9 +335,9 @@ local function sector_goal(ctx,m)
     end
     return m.post
 end
-local function patrol(ctx,m,p,dt)
+local function patrol(ctx,m,p,dt,interior)
     if m.target then stop_task(m) end
-    if not Location.in_zone(ctx,p,Location.of(m.ped),5) then
+    if not Location.in_zone(ctx,p,interior,5) then
         if m.task~="return" then stop_task(m) end
         set_task(m,"return",2,function() return walk(m.ped,m.post,2.5) end)
         return "return"
@@ -364,6 +371,7 @@ function Backup.tick(ctx,dt)
     end
     ctx.scan_timer=ctx.scan_timer+dt
     local living,missing=0,0
+    local ranked={}
     ctx.allianceTimer=(ctx.allianceTimer or 0)-dt
     local refresh=ctx.allianceTimer<=0
     if refresh then ctx.allianceTimer=2 end
@@ -379,15 +387,19 @@ function Backup.tick(ctx,dt)
                 if link.hostileRelation or link.failures>=2 then return "Patrol alliance lost" end
             end
             m.command=m.command+dt
-            local p=pos(m.ped)
+            local p=pos(m.ped,true)
+            local interior=Location.of(m.ped)
+            table.insert(ranked,{member=m,position=p,interior=interior})
             -- Enforce the fixed boundary every tick, not only on a threat scan.
-            if m.target and (not Location.in_zone(ctx,p,Location.of(m.ped),3)
-                or not alive(m.target) or not Protection.within(ctx,m.target)
-                or (not customerInside and (not ctx.protection or not ctx.protection.foes[m.target]))) then
-                if not Protection.within(ctx,m.target) then Protection.forget(ctx,m.target) end
-                stop_task(m)
+            if m.target then
+                local validTarget=alive(m.target) and Protection.within(ctx,m.target)
+                if not Location.in_zone(ctx,p,interior,3) or not validTarget
+                    or (not customerInside and (not ctx.protection or not ctx.protection.foes[m.target])) then
+                    if not validTarget then Protection.forget(ctx,m.target) end
+                    stop_task(m)
+                end
             end
-            if not Location.in_zone(ctx,p,Location.of(m.ped),0) then
+            if not Location.in_zone(ctx,p,interior,0) then
                 if m.task~="return" then stop_task(m) end
                 set_task(m,"return",2,function() return walk(m.ped,m.post,2.5) end)
             end
@@ -410,33 +422,27 @@ function Backup.tick(ctx,dt)
     local fighting,returning,injuredCount=0,0,0
     -- Allocate the nearest eligible responders first. At most two members
     -- respond to one target so the remainder keep covering their sectors.
-    local ranked={}
-    for _,m in ipairs(ctx.members) do
-        if alive(m.ped) then
-            local p=pos(m.ped)
+    if #enemies>0 then
+        for _,entry in ipairs(ranked) do
             local cost=math.huge
             for _,e in ipairs(enemies) do
-                cost=math.min(cost,e.rank*1000+distance(p,e.position))
+                cost=math.min(cost,e.rank*1000+distance(entry.position,e.position))
             end
-            table.insert(ranked,{member=m,position=p,cost=cost})
+            entry.cost=cost
         end
+        table.sort(ranked,function(a,b)
+            if a.cost~=b.cost then return a.cost<b.cost end
+            return a.member.ped<b.member.ped
+        end)
     end
-    table.sort(ranked,function(a,b)
-        if a.cost~=b.cost then return a.cost<b.cost end
-        return a.member.ped<b.member.ped
-    end)
     for _,entry in ipairs(ranked) do
         local m=entry.member
-        if alive(m.ped) then
+        if entry.position then
             local p=entry.position
             local target
             local injured=Policy.injured(m,Actor.ratio(m.ped))
-            if not injured and Location.in_zone(ctx,p,Location.of(m.ped),5) then
-                local available={}
-                for _,e in ipairs(enemies) do
-                    if (assignments[e.ped] or 0)<2 then table.insert(available,e) end
-                end
-                target=Protection.pick(available,p,m.target,assignments)
+            if not injured and Location.in_zone(ctx,p,entry.interior,5) then
+                target=Protection.pick(enemies,p,m.target,assignments,2)
             end
             if injured and #enemies>0 then
                 injuredCount=injuredCount+1
@@ -461,7 +467,7 @@ function Backup.tick(ctx,dt)
                     assignments[target]=(assignments[target] or 0)+1
                     fighting=fighting+1
                 end
-            elseif patrol(ctx,m,p,elapsed)=="return" then
+            elseif patrol(ctx,m,p,elapsed,entry.interior)=="return" then
                 returning=returning+1
             end
         end

@@ -31,44 +31,75 @@ local function dist(a,b)
     return math.sqrt((a.x-b.x)^2+(a.y-b.y)^2+(a.z-b.z)^2)
 end
 -- Fixed posts are independent of the customer's current position.
-local function boundary(ctx)
+local function boundary(ctx,view)
     if ctx.center then return ctx.center,ctx.radius end
-    if ctx.mode=="hold" then return ctx.hold_point or pos(ctx.ped),18 end
+    if ctx.mode=="hold" then return ctx.hold_point or (view and view.pos or pos)(ctx.ped),18 end
     return nil,ESCORT_THREAT_RADIUS
 end
-local function within(ctx,h)
-    local p=pos(h)
+local function within(ctx,h,view)
+    local position=view and view.pos or pos
+    local interior=view and view.interior or Location.of
+    local p=position(h)
     if not p then return false end
-    local center,radius=boundary(ctx)
-    local id=Location.of(h)
+    local center,radius=boundary(ctx,view)
+    local id=interior(h)
     if id==nil then return false end
     if ctx.center then return Location.in_zone(ctx,p,id,0) end
-    if center then return id==Location.of(ctx.ped) and dist(p,center)<=radius end
-    return (id==Location.of(ctx.owner) and dist(p,pos(ctx.owner))<=radius)
-        or (ctx.ped and id==Location.of(ctx.ped) and dist(p,pos(ctx.ped))<=radius)
+    if center then return id==interior(ctx.ped) and dist(p,center)<=radius end
+    return (id==interior(ctx.owner) and dist(p,position(ctx.owner))<=radius)
+        or (ctx.ped and id==interior(ctx.ped) and dist(p,position(ctx.ped))<=radius)
 end
 Protection.within=within
 function Protection.forget(ctx,h)
     if ctx.protection and ctx.protection.foes then ctx.protection.foes[h]=nil end
 end
-local function victim_allowed(ctx,v,p)
+local function victim_allowed(ctx,v,p,view)
     if not p then return false end
-    local center,radius=boundary(ctx)
+    local interior=view and view.interior or Location.of
+    local center,radius=boundary(ctx,view)
     if center and dist(p,center)>radius then return false end
-    if ctx.center then return Location.in_zone(ctx,p,Location.of(v),0) end
+    if ctx.center then return Location.in_zone(ctx,p,interior(v),0) end
     if ctx.mode=="hold" and v==ctx.owner then
-        local id=Location.of(ctx.ped)
-        return id~=nil and id==Location.of(v)
+        local id=interior(ctx.ped)
+        return id~=nil and id==interior(v)
     end
     return true
 end
-local function eligible(ctx,h)
-    if h==ctx.owner or h==ctx.ped or not live(h) then return false end
+local function is_player(h) return read("PED::IS_PED_A_PLAYER","h->b",h) end
+local function melee_target(h) return read("PED::GET_MELEE_TARGET_FOR_PED","h->h",h) end
+local function eligible(ctx,h,view)
+    if h==ctx.owner or h==ctx.ped or not (view and view.live or live)(h) then return false end
     if ctx.is_friendly and ctx.is_friendly(h) then return false end
     for _,m in ipairs(ctx.members or {}) do if h==m.ped then return false end end
-    if read("PED::IS_PED_A_PLAYER","h->b",h)~=false then return false end
+    if (view and view.player or is_player)(h)~=false then return false end
     if handle(ctx.party) and read("PED::IS_PED_GROUP_MEMBER","h,h,b->b",h,ctx.party,false) then return false end
-    return within(ctx,h)
+    return within(ctx,h,view)
+end
+-- Sample each entity field at most once per scan, sharing the immutable
+-- observation across protection orders in the same tick where available.
+-- Eligibility and liveness are read fresh again when issuing a combat task.
+local function scan_view()
+    local memo={}
+    local function cached(kind,h,fn)
+        if h==nil then return nil end
+        local bucket=memo[kind]
+        if not bucket then bucket={};memo[kind]=bucket end
+        local entry=bucket[h]
+        if not entry then
+            local value
+            if type(Nearby.observe)=="function" then value=Nearby.observe(kind,h,function()return fn(h)end)
+            else value=fn(h) end
+            entry={value=value};bucket[h]=entry
+        end
+        return entry.value
+    end
+    return {
+        pos=function(h)return cached("protection_position",h,pos)end,
+        interior=function(h)return cached("protection_interior",h,Location.of)end,
+        live=function(h)return cached("protection_live",h,live)end,
+        player=function(h)return cached("protection_player",h,is_player)end,
+        melee=function(h)return cached("protection_melee",h,melee_target)end,
+    }
 end
 
 -- Poll short-lived signals faster than the area scan. Do not clear the game's
@@ -85,7 +116,10 @@ function Protection.poll(ctx,dt)
     s.nextCheck=s.now+(next(s.foes) and 0.075 or 0.15)
     ctx.party=read("PED::GET_PED_GROUP_INDEX","h->h",ctx.owner)
     local urgent=false
+    local sampled={}
     local function sample(v)
+        if not v or sampled[v] then return end
+        sampled[v]=true
         local old=s.victims[v] or {}
         if not live(v) then s.victims[v]=nil; return end
         local hp=read("ENTITY::GET_ENTITY_HEALTH","h->i32",v)
@@ -104,9 +138,8 @@ function Protection.poll(ctx,dt)
     end
     sample(ctx.owner)
     if ctx.ped then sample(ctx.ped) end
-    for _,m in ipairs(ctx.members or {}) do
-        if live(m.ped) then sample(m.ped) else s.victims[m.ped]=nil end
-    end
+    for _,m in ipairs(ctx.members or {}) do sample(m.ped) end
+    for v in pairs(s.victims) do if not sampled[v] then s.victims[v]=nil end end
     s.wide=urgent or s.now>=s.nextArea
     if s.wide then
         s.nextArea=s.now+(next(s.foes) and 0.30 or 0.45)
@@ -119,22 +152,27 @@ function Protection.scan(ctx)
     local s=ctx.protection
     if not s then return {} end
     local candidates,victims={},{}
-    local ownerPos=pos(ctx.owner)
+    local view=scan_view()
+    local ownerPos=view.pos(ctx.owner)
     local wanted=ctx.proactive and ctx.defend_wanted_police~=false and read("PLAYER::GET_PLAYER_WANTED_LEVEL","h->i32",ctx.owner)
     local function add(h)
         if handle(h) then candidates[h]=true end
     end
     local out=buffer.create(16)
     local function probe(p,dx,dy)
-        if read("PED::GET_CLOSEST_PED","v3,f32,b,b,buf,b,b,b,b->b",
-            p.x+dx,p.y+dy,p.z,9,true,true,out,false,false,false,false)==true then
-            add(buffer.readstring(out,0,16))
+        local x,y,z=p.x+dx,p.y+dy,p.z
+        local function observe()
+            if read("PED::GET_CLOSEST_PED","v3,f32,b,b,buf,b,b,b,b->b",
+                x,y,z,9,true,true,out,false,false,false,false)==true then return buffer.readstring(out,0,16) end
         end
+        if type(Nearby.observe)=="function" then
+            add(Nearby.observe("protection_probe",tostring(x).."|"..tostring(y).."|"..tostring(z),observe))
+        else add(observe()) end
     end
     -- The complete bounded player-nearby list is more useful than repeatedly
     -- asking only for the closest ped. Remote team posts still need local probes.
     local playerList,full
-    if s.wide and victim_allowed(ctx,ctx.owner,ownerPos) then
+    if s.wide and victim_allowed(ctx,ctx.owner,ownerPos,view) then
         playerList,full=Nearby.peds(ctx.owner)
         s.playerListComplete=playerList~=nil and not full and #playerList>0
         if playerList then for _,h in ipairs(playerList) do add(h) end end
@@ -142,8 +180,8 @@ function Protection.scan(ctx)
         s.playerListComplete=false
     end
     for victim,info in pairs(s.victims) do
-        local p=victim==ctx.owner and ownerPos or pos(victim)
-        if victim_allowed(ctx,victim,p) then
+        local p=victim==ctx.owner and ownerPos or view.pos(victim)
+        if victim_allowed(ctx,victim,p,view) then
             victims[victim]=info
             add(info.melee)
             add(info.source)
@@ -182,27 +220,35 @@ function Protection.scan(ctx)
     for h in pairs(s.foes) do add(h) end
     local result={}
     local identified=false
+    -- Owner always wins. Once evidence against the owner or a team member is
+    -- established there is no need to ask the same candidate about every
+    -- remaining victim of equal/lower rank.
+    local victimOrder={}
+    if victims[ctx.owner] then table.insert(victimOrder,ctx.owner) end
+    for v in pairs(victims) do if v~=ctx.owner then table.insert(victimOrder,v) end end
     for h in pairs(candidates) do
         local old=s.foes[h]
-        if eligible(ctx,h) then
+        if eligible(ctx,h,view) then
             local best,reason,victim
-            for v,info in pairs(victims) do
+            for _,v in ipairs(victimOrder) do
+                local info=victims[v]
                 local evidence
                 if info.source==h then evidence="damage"
                 elseif info.hurt and not info.source and read("ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY","h,h,b,b->b",v,h,true,false)==true then
                     evidence="damage pair"
-                elseif read("PED::GET_MELEE_TARGET_FOR_PED","h->h",h)==v then evidence="melee"
+                elseif view.melee(h)==v then evidence="melee"
                 elseif read("PED::IS_PED_IN_COMBAT","h,h->b",h,v)==true then evidence="combat" end
                 if evidence then
                     local rank=if v==ctx.owner then 1 else 2
-                    if not best or rank<best then best,reason,victim=rank,evidence,v end
+                    best,reason,victim=rank,evidence,v
+                    break
                 end
             end
             -- Re-evaluate ambient hostility every pass, without
             -- carrying it past the end of a pursuit or a relationship change.
             if not best and ctx.proactive and victims[ctx.owner] and
                 not (old and old.rank<=2 and old.expires>s.now) then
-                local d=dist(ownerPos,pos(h))
+                local d=dist(ownerPos,view.pos(h))
                 local relation=read("PED::GET_RELATIONSHIP_BETWEEN_PEDS","h,h->u32",h,ctx.owner)
                 if type(wanted)=="number" and wanted>0 and d<=22
                     and read("PED::_IS_PED_A_COP","h->b",h)==true then
@@ -223,7 +269,7 @@ function Protection.scan(ctx)
             if old and old.expires>s.now and victims[old.victim] then
                 s.foes[h]=old
                 local stale=ctx.proactive and not best
-                table.insert(result,{ped=h,rank=old.rank,position=pos(h),stale=stale})
+                table.insert(result,{ped=h,rank=old.rank,position=view.pos(h),stale=stale})
             else s.foes[h]=nil end
         else s.foes[h]=nil end
     end
@@ -233,12 +279,14 @@ function Protection.scan(ctx)
     return result
 end
 
-function Protection.pick(enemies,p,previous,assigned)
+function Protection.pick(enemies,p,previous,assigned,limit)
     local target,score=nil,math.huge
     for _,e in ipairs(enemies) do
         local count=assigned and assigned[e.ped] or 0
-        local cost=e.rank*1000+count*200+dist(p,e.position)-(previous==e.ped and 5 or 0)+(e.stale and 50 or 0)
-        if cost<score or (cost==score and target and e.ped<target.ped) then score=cost;target=e end
+        if not limit or count<limit then
+            local cost=e.rank*1000+count*200+dist(p,e.position)-(previous==e.ped and 5 or 0)+(e.stale and 50 or 0)
+            if cost<score or (cost==score and target and e.ped<target.ped) then score=cost;target=e end
+        end
     end
     if target then return target.ped,target.rank end
 end
@@ -327,5 +375,5 @@ function Protection.restore(ctx)
         call("PED::SET_PED_RELATIONSHIP_GROUP_HASH","h,u32->",ctx.ped,ctx.original_group)
     end
 end
-vise.log("Vice protection v8 loaded")
+vise.log("Vice protection v9 loaded")
 return Protection

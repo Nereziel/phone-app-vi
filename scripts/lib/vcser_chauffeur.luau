@@ -2,6 +2,7 @@
 local NPC = require("npc_director")
 local Location = require("vcser_location")
 local Cleanup = require("vcser_cleanup")
+local Runtime = require("vcser_ai_runtime")
 local Driver = {styles={"Relaxed","Normal","Express"}}
 local speeds = {Relaxed=10, Normal=15, Express=21}
 local models = {
@@ -134,6 +135,7 @@ function Driver.dispatch(c,dt)
     local current=seat(c,-1)
     c.canBoard=false
     if current==c.ped then
+        Runtime.reset_arrival(c)
         c.canBoard=true
         c.ai_status="Enter as passenger"
         if passenger(c,c.owner) and space(c) then
@@ -141,15 +143,17 @@ function Driver.dispatch(c,dt)
             return true
         end
     elseif current==c.owner then
+        Runtime.reset_arrival(c)
         c.ai_status="Exit to free driver seat"
     elseif free(c,-1) then
         c.ai_status="Driver boarding"
-        c.cooldown-=dt
-        if c.cooldown<=0 then
+        local watch=Runtime.arrival_watch(c,"driver_board",pos(c.ped),dt,12,.7)
+        if watch=="failed" or watch=="unavailable" then return false,"Driver approach blocked" end
+        if watch then
             if not task("TASK_ENTER_VEHICLE","h,h,i32,i32,f32,i32->",c.ped,c.car,12000,-1,1.5,1) then
                 return false,"Cannot enter car"
             end
-            c.cooldown=13
+            if watch=="retry" then c.ai_status="Retrying driver boarding" end
         end
     elseif exists(current) then return false,"Another driver took the seat" end
     return false

@@ -448,3 +448,86 @@ alive=false;assert(not tick() and not display)
 alive=true;tick(1);assert(display)
 assert(p:clear() and not display)
 `)
+
+await run("Arrival watchdog bounds retries without restarting moving NPCs",`
+local Runtime=(function()
+${mod("ai_runtime")}
+end)()
+local a={}
+local p={x=100,y=200,z=30}
+local function step(dt,q,kind,idle,minimum)return Runtime.arrival_watch(a,kind or "walk",q or p,dt,idle or 6,minimum or .7)end
+assert(step(0)=="start")
+for i=1,5 do assert(not step(1),"no premature restart") end
+assert(step(1)=="retry")
+for i=1,5 do assert(not step(1)) end
+assert(step(1)=="retry")
+for i=1,5 do assert(not step(1)) end
+assert(step(1)=="failed" and step(1)=="failed")
+Runtime.reset_arrival(a)
+assert(step(0)=="start")
+for i=1,20 do assert(not step(1,{x=100-i,y=200,z=30}),"moving detour is not a stall") end
+assert(step(1,p,"board")=="start","new movement phase has independent budget")
+Runtime.reset_arrival(a)
+assert(step(0,p,"drive",10,1.5)=="start")
+assert(not step(9,p,"drive",10,1.5))
+assert(step(1,p,"drive",10,1.5)=="retry")
+`)
+
+await run("Dense protection scan reuses read-only observations",`
+local owner,guard=string.rep("p",16),string.rep("g",16)
+local members,ambient={},{}
+for i=1,4 do members[i]={ped=string.rep(string.char(64+i),16)} end
+for i=1,32 do ambient[i]=string.rep(string.char(i),16) end
+local attacker=ambient[32]
+local calls={}
+local focus=nil
+local vise={native={handle_valid=function()return true end,call=function(n,s,a,b)
+    calls[n]=(calls[n] or 0)+1
+    if n=="ENTITY::DOES_ENTITY_EXIST" then return true end
+    if n=="PED::IS_PED_DEAD_OR_DYING" or n=="PED::IS_PED_A_PLAYER" or n=="PED::IS_PED_GROUP_MEMBER" then return false end
+    if n=="ENTITY::GET_ENTITY_COORDS" then return a==owner and 100 or 112,200,30 end
+    if n=="INTERIOR::GET_INTERIOR_FROM_ENTITY" then return 0 end
+    if n=="PED::GET_MELEE_TARGET_FOR_PED" then return a==attacker and focus or nil end
+    if n=="PED::IS_PED_IN_COMBAT" then return a==attacker and b==owner end
+    if n=="PED::GET_RELATIONSHIP_BETWEEN_PEDS" then return 3 end
+    if n=="ENTITY::GET_ENTITY_HEALTH" then return 100 end
+    if n=="PED::GET_CLOSEST_PED" then return false end
+    if n=="ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ANY_PED" then return false end
+end},memory={},log=function()end}
+local modules={npc_director={}}
+local function require(k)return assert(modules[k],k)end
+modules.vcser_location=(function()
+${mod("location")}
+end)()
+modules.vcser_nearby=(function()
+${mod("nearby")}
+end)()
+local near=modules.vcser_nearby
+near.peds=function()return ambient,true end
+local Protection=(function()
+${mod("protection")}
+end)()
+local center={x=100,y=200,z=30}
+local c={owner=owner,ped=guard,mode="follow",proactive=true,defend_wanted_police=false}
+local b={owner=owner,center=center,radius=60,members=members,proactive=true,defend_wanted_police=false}
+near.begin_tick()
+assert(Protection.poll(c,0) and Protection.poll(b,0))
+calls={}
+local e=Protection.scan(c)
+assert(#e==1 and e[1].ped==attacker and e[1].rank==1)
+local firstMelee=calls["PED::GET_MELEE_TARGET_FOR_PED"]
+local firstPos=calls["ENTITY::GET_ENTITY_COORDS"]
+local firstProbes=calls["PED::GET_CLOSEST_PED"]
+assert(firstMelee==32,"one melee query per candidate, not per victim")
+local f=Protection.scan(b)
+assert(#f==1 and f[1].ped==attacker and f[1].rank==1)
+assert(calls["PED::GET_MELEE_TARGET_FOR_PED"]==firstMelee,"second order reuses candidate melee")
+assert(calls["ENTITY::GET_ENTITY_COORDS"]<=firstPos+4,"reuse candidate and customer positions")
+assert(calls["PED::GET_CLOSEST_PED"]<=firstProbes+4*5,"reuse identical owner probes")
+assert(Protection.pick(f,center,nil,{[attacker]=2},2)==nil,"responder cap unchanged")
+near.begin_tick();calls={};focus=guard
+Protection.poll(c,.5)
+calls={}
+local fresh=Protection.scan(c)
+assert(#fresh==1 and fresh[1].ped==attacker and calls["PED::GET_MELEE_TARGET_FOR_PED"]==32,"next tick re-reads observations")
+`)

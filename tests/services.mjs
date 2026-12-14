@@ -251,6 +251,18 @@ weaponReady=false
 equipment.ai="walk";equipment.gear_pending=true;equipment.gear_elapsed=30;equipment.gear_poll=2
 ready,why=ai.dispatch(equipment,.5)
 assert(not ready and why=="Bodyguard weapon unavailable","failed weapon grant must not charge")
+local stuck={owner=owner,ped=guard,cast=cast,ai="walk",mode="follow",armed=false,diagnostic=true,
+    allied=true,group_timer=99,elapsed=0,phase_time=0,command_time=99,scan_timer=0}
+guardX=140;customerX=100
+local beforeFollow=followCalls
+local blockedWhy=nil
+for i=1,40 do
+    local ok,reason=ai.dispatch(stuck,.5)
+    assert(not ok,"stalled NPC must not activate")
+    if reason then blockedWhy=reason;break end
+end
+assert(blockedWhy=="Diagnostic approach blocked" and followCalls-beforeFollow==3,"initial walk plus two retries")
+guardX=nil;customerX=nil
 local center={x=100,y=200,z=30}
 local function patrolMember(ped)
     return {ped=ped,post=center,goal=center,command=99,patrol_wait=0}
@@ -511,6 +523,13 @@ local near=modules.vcser_nearby
 local spawn=(function()
 ${mod("vehicle_spawn")}
 end)()
+local observations=0
+near.begin_tick()
+assert(near.observe("test",owner,function()observations+=1;return false end)==false)
+assert(near.observe("test",owner,function()observations+=1;return true end)==false and observations==1)
+near.begin_tick()
+assert(near.observe("test",owner,function()observations+=1;return nil end)==nil)
+assert(near.observe("test",owner,function()observations+=1;return true end)==nil and observations==2)
 local before=assert(spawn.snapshot(owner))
 assert(before.handles[old] and #before.list==1)
 handles={old,fresh}
