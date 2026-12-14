@@ -588,3 +588,28 @@ assert(Driving.approach(28,1,false)==2 and Driving.approach(35,2,false)==2 and D
 assert(Driving.approach(50,nil,true)==0 and Driving.approach(28,0,true)==2 and Driving.approach(37,2,true)==0)
 assert(Driving.flags("Relaxed")==0x83 and Driving.flags("Normal")==0x100083 and Driving.flags("Express")==0x180083 and Driving.flags("Response")==0x180083)
 `)
+
+await run("Exterior destination rejects invalid curb and indoor nodes",`
+local desired={x=100,y=200,z=30}
+local indoors=true
+local badCurb=true
+local roadUnavailable=false
+local vise={native={call=function(n,s,a,b,c,d,e,f)
+    if n=="PATH::GET_CLOSEST_VEHICLE_NODE_WITH_HEADING" then
+        if roadUnavailable then return false end
+        buffer.writef32(d,0,a);buffer.writef32(d,4,b);buffer.writef32(d,8,c);buffer.writef32(e,0,0);return true
+    end
+    if n=="PATH::_GET_POSITION_BY_SIDE_OF_ROAD_USING_HEADING" then
+        assert(d==0 and s=="v3,f32,buf,buf->b")
+        buffer.writef32(e,0,a+(badCurb and 50 or 2));buffer.writef32(e,4,b);buffer.writef32(e,8,c);buffer.writef32(f,0,0);return true
+    end
+end}}
+local mods={vcser_vehicle_spawn={},vcser_location={at=function(p)return indoors and (p.x-100)^2+(p.y-200)^2<10^2 and 12 or 0 end}}
+local function require(k)return assert(mods[k],k)end
+local Road=(function()
+${mod("road")}
+end)()
+local q=assert(Road.destination(desired));assert(not q.roadside and mods.vcser_location.at(q)==0,"indoor waypoint uses exterior road; distant curb rejected")
+indoors=false;badCurb=false;q=assert(Road.destination(desired));assert(q.x==102 and q.roadside)
+roadUnavailable=true;assert(not Road.destination(desired),"unknown road never becomes verified destination")
+`)

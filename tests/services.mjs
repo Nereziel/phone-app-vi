@@ -349,6 +349,7 @@ local ownerX=100
 local carX=100
 local routeSpeeds,routeFlags,roadQueries={}, {}, 0
 local curb=false
+local stopClears,failClear=0,false
 local function carCall(name,sig,a,b,c,d,e,f,g,h,i,...)
     if name=="ENTITY::GET_ENTITY_COORDS" and a==car then return carX,200,30 end
     if name=="VEHICLE::GET_VEHICLE_ESTIMATED_MAX_SPEED" then return 48 end
@@ -386,7 +387,7 @@ end
 vise.native.call=carCall
 cast.spawn_async=function(_,opts,cb)cb(driver)end
 cast.cleanup=function()end
-mods.npc_director.clear_tasks=function()end
+mods.npc_director.clear_tasks=function()stopClears+=1;return not failClear end
 local ch=(function() ${mod("chauffeur")} end)()
 local escort={ped=guard,mode="follow",state="active"}
 local function hire()
@@ -420,9 +421,14 @@ speed=0;ch.tick(ride,1);assert(drives==4,"wait for customer")
 seats[0]=owner;ch.tick(ride,1);assert(drives==5,"resume waypoint on reboard")
 seats[0]=nil;ch.tick(ride,1);waypoint=nil;ch.tick(ride,1);seats[0]=owner;ch.tick(ride,1);assert(drives==5 and not ride.route,"removed waypoint cannot resume")
 waypoint=500;curb=false;ch.command(ride,"drive");ch.tick(ride,1);assert(drives==6)
+seats[0]=nil;speed=0;failClear=true;local prevClear=stopClears
+ch.command(ride,"drive");ch.tick(ride,1)
+assert(stopClears==prevClear+1 and ride.braking and drives==6,"new command at a red light must cancel the old task while waiting for customer")
+seats[0]=owner;ch.tick(ride,1);assert(drives==6 and ride.braking,"cannot resume if previous task could not be cleared")
+failClear=false;ch.tick(ride,1);assert(drives==7 and not ride.braking,"resume only after successful clear")
 speed=10;waypoint=nil;ch.tick(ride,1);assert(brakes>0)
 speed=0;ch.tick(ride,1)
-seats[0]=nil;ownerX=170;ch.command(ride,"pickup");ch.tick(ride,1);assert(drives==7,"pickup")
+seats[0]=nil;ownerX=170;ch.command(ride,"pickup");ch.tick(ride,1);assert(drives==8,"pickup")
 ownerX=100;ch.tick(ride,1);assert(not ride.route and ride.ai_status=="Arrived. Waiting")
 speed=10;ch.command(ride,"dismiss");ch.tick(ride,1);assert(leaves==0)
 speed=0;ch.tick(ride,1);assert(leaves==1)
@@ -451,7 +457,7 @@ vise.native.call=function(n,s,a,b,c,d,e,...)
     if n=="VEHICLE::SET_VEHICLE_SIREN" then siren=b end
     if n=="ENTITY::GET_ENTITY_SPEED" then return 0 end
     if n=="VEHICLE::GET_VEHICLE_ESTIMATED_MAX_SPEED" then return 42 end
-    if n=="TASK::TASK_VEHICLE_DRIVE_TO_COORD" then assert(seated);ax=108;mx=108 end
+    if n=="TASK::TASK_VEHICLE_DRIVE_TO_COORD" then assert(seated and select(1,...)==42,"ambulance uses estimated maximum");ax=108;mx=108 end
     if n=="TASK::TASK_LEAVE_ANY_VEHICLE" then leaveCount+=1;seated=false end
     if n=="TASK::TASK_FOLLOW_TO_OFFSET_OF_ENTITY" then mx=100 end
     if n=="TASK::TASK_ENTER_VEHICLE" then assert(b==ambulance and d==-1);seated=true end
