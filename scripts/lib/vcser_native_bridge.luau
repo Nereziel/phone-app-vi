@@ -63,7 +63,7 @@ function Bridge:prepare(ped,model,max,hp,package)
     self.nextId+=1
     local id=self.nextId
     self.pending[id]={at=self.now}
-    if not self:emit("vcser:profile",table.concat({"1",self.nonce,tostring(id),handle,string.lower(key),tostring(max),tostring(hp),package},"|")) then
+    if not self:emit("vcser:profile",table.concat({"2",self.nonce,tostring(id),handle,string.lower(key),tostring(max),tostring(hp),package},"|")) then
         self.pending[id]=nil
         return nil,"Native profile dispatch failed"
     end

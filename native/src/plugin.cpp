@@ -15,6 +15,7 @@ constexpr uint64_t EXISTS=0xD1F0E9882BD42914ULL, IS_PED=0xD225B15A307E896EULL,
  HEALTH=0x158C3F087DC97878ULL, MAX_HP=0x17CDB10CB8FF5BE9ULL,
  SET_MAX=0xB0CBE62C0A09C873ULL, SET_HP=0x742054EA53D89812ULL,
  DEAD=0x7736AFC7CCE82124ULL, PLAYER=0x6471F11FF69D8A77ULL,
+ PARTNER=0xDA47D31E9BE29968ULL,
  MAX_ARMOR=0x9B2B5774602469A3ULL, ARMOR=0x8A0D044446E8FB87ULL,
  SET_ARMOR=0xD4074D363491668FULL,
  SET_COMBAT_ATTR=0xF86A1FE660886B8CULL, SET_ABILITY=0xC94D0257389DD3F2ULL,
@@ -53,7 +54,10 @@ bool actor_valid(const Request& r){
        boolean(IS_PLAYER,{a.lo,a.hi})!=false||boolean(DEAD,{a.lo,a.hi,1})!=false||
        scalar(MODEL,{a.lo,a.hi})!=r.model)return false;
     auto p=invoke(PLAYER,{});
-    return p&&p->return_count>=2&&(p->returns[0]!=a.lo||p->returns[1]!=a.hi);
+    if(!p||p->return_count<2||(p->returns[0]==a.lo&&p->returns[1]==a.hi))return false;
+    auto partner=invoke(PARTNER,{});
+    // Exclude the current story partner when the engine returns its handle.
+    return !partner||partner->return_count<2||partner->returns[0]!=a.lo||partner->returns[1]!=a.hi;
 }
 // Public native ABI from the pinned SDK research; no memory writes or model
 // swaps. Let the engine choose cover and combat animations. Never enable
@@ -78,7 +82,7 @@ bool configure_combat(const Request& r){
     auto accuracy=integer(GET_ACCURACY,{a.lo,a.hi});
     // Native float-to-int conversion can truncate by one. Other combat
     // attribute/ability setters lack a verified getter in this SDK.
-    return accuracy&&std::abs(*accuracy-p.accuracy)<=1&&actor_valid(r);
+    return accuracy&&*accuracy>=0&&*accuracy<=100&&std::abs(*accuracy-p.accuracy)<=1&&actor_valid(r);
 }
 struct Result{std::string_view status;int max{},hp{};bool armor{};};
 Result apply(const Request& r){

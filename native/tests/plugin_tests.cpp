@@ -5,7 +5,7 @@
 #define CHECK(x) do { if(!(x)){std::cerr<<"FAIL line "<<__LINE__<<": " #x "\n";return 1;} } while(false)
 namespace {
 int maximum=200,health=100,writes=0;
-bool player=false,dead=false,available=true,reject=false,reject_combat=false,bad_accuracy=false,friendly=true;
+bool player=false,partner_actor=false,dead=false,available=true,reject=false,reject_combat=false,bad_accuracy=false,friendly=true;
 int accuracy=0,ability=0,combat_writes=0;
 std::array<bool,163> attrs{};
 float capacity=100,armor=0;
@@ -15,6 +15,7 @@ vise_status_t VISE_CALL native(void*,uint64_t hash,vise_native_ctx_v1* c){
     c->return_count=1;
     auto ret=[&](uint64_t x){c->returns[0]=x;return VISE_OK;};
     if(hash==PLAYER){if(c->arg_count!=0)return VISE_ERR_INVALID_ARG;c->return_count=2;c->returns[0]=9;c->returns[1]=8;return VISE_OK;}
+    if(hash==PARTNER){if(c->arg_count!=0)return VISE_ERR_INVALID_ARG;c->return_count=2;c->returns[0]=partner_actor?lo:0;c->returns[1]=partner_actor?hi:0;return VISE_OK;}
     if(c->arg_count<2||c->args[0]!=lo||c->args[1]!=hi)return VISE_ERR_INVALID_ARG;
     switch(hash){
     case EXISTS:case IS_PED:return ret(1);
@@ -72,6 +73,7 @@ int main(){
     maximum=200;health=100;armor=0;writes=0;
     player=true;CHECK(apply(request).status=="refused" && writes==0);player=false;
     dead=true;CHECK(apply(request).status=="refused" && writes==0);dead=false;
+    partner_actor=true;CHECK(apply(request).status=="refused" && writes==0);partner_actor=false;
     capacity=0;CHECK(apply(request).status=="refused" && writes==0);capacity=100;
     available=false;CHECK(apply(request).status=="unsupported" && writes==0);available=true;
     reject=true;CHECK(apply(request).status=="uncertain" && writes==1);reject=false;
