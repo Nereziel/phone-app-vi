@@ -265,6 +265,7 @@ assert(blockedWhy=="Diagnostic approach blocked" and followCalls-beforeFollow==3
 guardX=nil;customerX=nil
 local guardRide=string.rep("v",16)
 local rideX=150
+local guardEngine=1
 local guardDriveSpeeds={}
 local previousNative=vise.native.call
 local previousOffset=roadOffset
@@ -273,6 +274,7 @@ vise.native.call=function(n,s,a,b,x,y,z,f,mode,model,flags,...)
     if n=="VEHICLE::GET_PED_IN_VEHICLE_SEAT" and a==guardRide then return guard end
     if n=="ENTITY::GET_ENTITY_COORDS" and a==guardRide then return rideX,200,30 end
     if n=="VEHICLE::GET_VEHICLE_ESTIMATED_MAX_SPEED" and a==guardRide then return 51 end
+    if n=="VEHICLE::GET_VEHICLE_ENGINE_HEALTH" and a==guardRide then return guardEngine end
     if n=="TASK::TASK_VEHICLE_DRIVE_TO_COORD" then
         assert(a==guard and b==guardRide and flags==0x180083)
         table.insert(guardDriveSpeeds,f);return
@@ -285,6 +287,8 @@ assert(not ai.dispatch(drivingGuard,.5) and guardDriveSpeeds[1]==51,"guard uses 
 rideX=120;assert(not ai.dispatch(drivingGuard,.5) and guardDriveSpeeds[2]==9,"guard slows only on final approach")
 rideX=131;assert(not ai.dispatch(drivingGuard,.5) and #guardDriveSpeeds==2,"no oscillation around approach threshold")
 rideX=140;assert(not ai.dispatch(drivingGuard,.5) and guardDriveSpeeds[3]==51,"guard resumes vehicle-specific cruise")
+guardEngine=0;ai.dispatch(drivingGuard,.5);ai.dispatch(drivingGuard,.5)
+assert(drivingGuard.ai=="park" and #guardDriveSpeeds==3,"disabled guard car transitions to safe park instead of retrying")
 vise.native.call=previousNative;roadOffset=previousOffset
 local center={x=100,y=200,z=30}
 local function patrolMember(ped)
@@ -373,9 +377,11 @@ local carX=100
 local routeSpeeds,routeFlags,roadQueries={}, {}, 0
 local curb=false
 local stopClears,failClear=0,false
+local driverEngine=1
 local function carCall(name,sig,a,b,c,d,e,f,g,h,i,...)
     if name=="ENTITY::GET_ENTITY_COORDS" and a==car then return carX,200,30 end
     if name=="VEHICLE::GET_VEHICLE_ESTIMATED_MAX_SPEED" then return 48 end
+    if name=="VEHICLE::GET_VEHICLE_ENGINE_HEALTH" then return driverEngine end
     if name=="PATH::GET_CLOSEST_VEHICLE_NODE_WITH_HEADING" then
         roadQueries+=1;buffer.writef32(d,0,a);buffer.writef32(d,4,b);buffer.writef32(d,8,c);buffer.writef32(e,0,0);return true
     end
@@ -453,13 +459,19 @@ speed=10;waypoint=nil;ch.tick(ride,1);assert(brakes>0)
 speed=0;ch.tick(ride,1)
 seats[0]=nil;ownerX=170;ch.command(ride,"pickup");ch.tick(ride,1);assert(drives==8,"pickup")
 ownerX=100;ch.tick(ride,1);assert(not ride.route and ride.ai_status=="Arrived. Waiting")
-speed=10;ch.command(ride,"dismiss");ch.tick(ride,1);assert(leaves==0)
-speed=0;ch.tick(ride,1);assert(leaves==1)
-seats[-1]=nil;assert(ch.tick(ride,1))
+ownerX=100;seats[0]=owner;waypoint=500;ch.command(ride,"drive");ch.tick(ride,1)
+local priorDrives=drives
+speed=10;driverEngine=0;ch.tick(ride,1);ch.tick(ride,1)
+assert(ride.ending and not ride.route and leaves==0,"engine failure stops before driver exit")
+ch.command(ride,"drive");assert(not ride.route,"disabled chauffeur cannot resume")
+speed=0;ch.tick(ride,1);assert(leaves==1 and drives==priorDrives)
+seats[-1]=nil;assert(ch.tick(ride,1)=="Chauffeur vehicle disabled")
+driverEngine=1
 local hp,writes,leaveCount,departures,ignore=60,0,0,0,false
 local ambulance=string.rep("a",16)
 local medic=string.rep("m",16)
 local ax,mx,seated,siren=130,130,false,false
+local medEngine=1
 mods.vise_helpers={model_hash64=function()return "model" end,set_entity_health=function(p,n)
     assert(p==owner and not seated and mx==100)
     writes+=1;if not ignore then hp=n end;return true
@@ -480,7 +492,8 @@ vise.native.call=function(n,s,a,b,c,d,e,...)
     if n=="VEHICLE::SET_VEHICLE_SIREN" then siren=b end
     if n=="ENTITY::GET_ENTITY_SPEED" then return 0 end
     if n=="VEHICLE::GET_VEHICLE_ESTIMATED_MAX_SPEED" then return 42 end
-    if n=="TASK::TASK_VEHICLE_DRIVE_TO_COORD" then assert(seated and select(1,...)==42,"ambulance uses estimated maximum");ax=108;mx=108 end
+    if n=="VEHICLE::GET_VEHICLE_ENGINE_HEALTH" then return medEngine end
+    if n=="TASK::TASK_VEHICLE_DRIVE_TO_COORD" then assert(seated and select(1,...)==42,"ambulance uses estimated maximum");if medEngine>0 then ax=108;mx=108 end end
     if n=="TASK::TASK_LEAVE_ANY_VEHICLE" then leaveCount+=1;seated=false end
     if n=="TASK::TASK_FOLLOW_TO_OFFSET_OF_ENTITY" then mx=100 end
     if n=="TASK::TASK_ENTER_VEHICLE" then assert(b==ambulance and d==-1);seated=true end
@@ -517,6 +530,7 @@ hp=50;ignore=true
 assert(not medical(false) and writes==2 and departures==2,"failed heal")
 ignore=false
 assert(not medical(true) and writes==2 and departures==3,"cancelled")
+medEngine=0;local beforeLeave=leaveCount;assert(not medical(false) and writes==2 and departures==3 and leaveCount==beforeLeave+1 and not siren,"disabled ambulance safely exits without charge or departure")
 return "OK"
 `,"dispatch",true)
 console.log(await test())

@@ -191,6 +191,7 @@ local function scenario(capacity,occupied,cancel,death,blocked)
     local coords={[owner]=center}
     local seated,seatFor={},{}
     local carModel,carSpeed,carGoal=nil,0,nil
+    local engineHealth=1
     local requests,spawns,drives,exits,releases=0,0,0,0,0
     local slowed=false
     local pending,queued,walks=nil,nil,{}
@@ -208,6 +209,7 @@ local function scenario(capacity,occupied,cancel,death,blocked)
             if n=="ENTITY::GET_ENTITY_COORDS" then local q=pos(a);return q.x,q.y,q.z end
             if n=="ENTITY::GET_ENTITY_MODEL" then return a==car and carModel or "0x0000000000000001" end
             if n=="ENTITY::GET_ENTITY_SPEED" then return carSpeed end
+            if n=="VEHICLE::GET_VEHICLE_ENGINE_HEALTH" then assert(a==car and s=="h->f32");return engineHealth end
             if n=="VEHICLE::GET_VEHICLE_ESTIMATED_MAX_SPEED" then assert(a==car and s=="h->f32");return 48 end
             if n=="INTERIOR::GET_INTERIOR_FROM_ENTITY" then return interior(pos(a)) end
             if n=="INTERIOR::GET_INTERIOR_AT_COORDS" then return interior({x=a,y=b,z=c}) end
@@ -301,6 +303,16 @@ local function scenario(capacity,occupied,cancel,death,blocked)
         assert(releases==1 and drives==1,"one release and no resumed drive")
         return
     end
+    if blocked=="engine" then
+        engineHealth=0
+        for i=1,40 do
+            ok,why=step()
+            assert(not ok,"damaged SUV cannot activate")
+            if why then break end
+        end
+        assert(why=="Backup SUV disabled" and drives==1 and exits==4 and not next(walks),"failed motor must stop and exit all members before dispatch fails")
+        Backup.stop(ctx);assert(releases==1);return
+    end
     if blocked=="drive" then
         for i=1,62 do
             ok,why=step()
@@ -351,6 +363,7 @@ scenario(2,false,false)
 scenario(3,true,false)
 scenario(3,false,true)
 scenario(3,false,false,true)
+scenario(3,false,false,false,"engine")
 scenario(3,false,false,false,"drive")
 scenario(3,false,false,false,"walk")
 scenario(3,false,false,false,"reject")
@@ -612,4 +625,64 @@ end)()
 local q=assert(Road.destination(desired));assert(not q.roadside and mods.vcser_location.at(q)==0,"indoor waypoint uses exterior road; distant curb rejected")
 indoors=false;badCurb=false;q=assert(Road.destination(desired));assert(q.x==102 and q.roadside)
 roadUnavailable=true;assert(not Road.destination(desired),"unknown road never becomes verified destination")
+`)
+
+await run("Engine health samples are throttled and require valid confirmation",`
+local hp,calls=1,0
+local vise={native={call=function(n,s,v)
+    assert(n=="VEHICLE::GET_VEHICLE_ENGINE_HEALTH" and s=="h->f32")
+    calls+=1;if hp=="error" then error("unsupported") end;return hp
+end}}
+local D=(function()
+${mod("driving")}
+end)()
+local c={}
+assert(D.engine_health("vehicle")==1)
+for _,v in ipairs({false,-1,2,math.huge,0/0,"error"}) do hp=v;assert(D.engine_health("vehicle")==nil) end
+hp=1;calls=0
+assert(not D.disabled(c,"vehicle",0))
+for i=1,4 do assert(not D.disabled(c,"vehicle",.1)) end
+assert(calls==1,"not every frame")
+hp=0;assert(not D.disabled(c,"vehicle",.2),"single zero is not confirmed")
+hp=false;assert(not D.disabled(c,"vehicle",.5),"unknown breaks confirmation")
+hp=0;assert(not D.disabled(c,"vehicle",.5))
+assert(D.disabled(c,"vehicle",.5),"two valid zero observations")
+hp=1;assert(D.disabled(c,"vehicle",1),"same failed vehicle stays terminal")
+assert(not D.disabled(c,"another",0),"new vehicle resets observation")
+`)
+
+await run("Four concurrent service contracts isolate failures and owner loss",`
+local Contract=(function()
+${mod("contract")}
+end)()
+local function require(k)assert(k=="vcser_contract");return Contract end
+local Manager=(function()
+${mod("service_manager")}
+end)()
+local owner,live="customer","customer"
+local paid,logs,stops=0,{},{}
+local function noop()end
+local manager=Manager.new({player=function()return live end,bridge={ready=function()return true end},
+ payments={can_charge=function()return true,10000 end,charge=function(price)paid+=price;return true,10000 end},
+ markers={clear=noop},notice=noop,log=function(s)table.insert(logs,s)end,on_balance=noop,on_open=noop,on_finish=noop})
+local all={}
+for _,id in ipairs({"bodyguard","backup","chauffeur","medical"}) do
+ local service={id=id,label=id,begin=function(c)c.ped=id;c.ai="drive" end,dispatch=function()return true end,
+ tick=function(c)if c.fail then return "Engine disabled" end end,stop=function()stops[id]=(stops[id] or 0)+1 end,drain=function()return true end}
+ local c=assert(manager:request(service,{price=100,duration=1800}));manager:advance(c,0);all[id]=c
+end
+assert(paid==400 and manager:is_friendly("medical"))
+for i=1,2400 do for _,c in pairs(all) do manager:advance(c,.5) end end
+assert(all.bodyguard.remaining==600 and all.chauffeur.remaining==600)
+all.chauffeur.fail=true;manager:advance(all.chauffeur,.5)
+assert(not manager.orders.chauffeur and manager.orders.bodyguard==all.bodyguard and manager.orders.medical==all.medical and stops.chauffeur==1)
+local last=manager.last_results.chauffeur
+assert(last.reason=="Engine disabled" and last.state=="active" and last.phase=="drive" and last.paid==100 and last.id==3)
+assert(not manager:is_friendly("chauffeur") and manager:is_friendly("backup"))
+assert(string.find(table.concat(logs," "), "Engine disabled",1,true))
+live=nil;for _,c in pairs(all) do manager:advance(c,.5) end
+assert(not next(manager.orders) and paid==400 and stops.bodyguard==1 and stops.backup==1 and stops.medical==1)
+assert(manager.last_results.bodyguard.reason=="Service ended: customer unavailable" and manager.last_results.chauffeur.reason=="Engine disabled")
+live=owner;for _,c in pairs(all) do manager:advance(c,.5) end
+assert(not next(manager.orders) and paid==400,"old contracts never resume")
 `)
