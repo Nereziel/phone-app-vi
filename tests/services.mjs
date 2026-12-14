@@ -467,6 +467,16 @@ ch.command(ride,"drive");assert(not ride.route,"disabled chauffeur cannot resume
 speed=0;ch.tick(ride,1);assert(leaves==1 and drives==priorDrives)
 seats[-1]=nil;assert(ch.tick(ride,1)=="Chauffeur vehicle disabled")
 driverEngine=1
+seats[-1]=owner;seats[0]=nil;seats[1]=nil
+local damagedDispatch=hire();damagedDispatch.state="dispatch"
+assert(not damagedDispatch.failure)
+seats[-1]=driver;assert(not ch.dispatch(damagedDispatch,.5) and damagedDispatch.canBoard)
+driverEngine=0;assert(not ch.dispatch(damagedDispatch,.5))
+assert(not damagedDispatch.canBoard,"suspected engine failure must disable boarding")
+local beforeBoard=boardRequests;ch.command(damagedDispatch,"board");assert(boardRequests==beforeBoard,"stale phone action cannot board damaged car")
+assert(not ch.dispatch(damagedDispatch,.5));seats[-1]=nil
+local _,disabledReason=ch.dispatch(damagedDispatch,.5);assert(disabledReason=="Chauffeur vehicle disabled")
+ch.stop(damagedDispatch);driverEngine=1
 local hp,writes,leaveCount,departures,ignore=60,0,0,0,false
 local ambulance=string.rep("a",16)
 local medic=string.rep("m",16)
@@ -502,7 +512,7 @@ vise.native.call=function(n,s,a,b,c,d,e,...)
 end
 mods.world_nav.add_entity_blip=function(p,style)added+=1;return added end
 local med=(function() ${mod("medical")} end)()
-local function medical(cancel)
+local function medical(cancel,damageAfterTreatment)
     seated=false
     local ctx={owner=owner,service={id="medical",price=250}}
     med.begin(ctx)
@@ -513,7 +523,7 @@ local function medical(cancel)
         else
             local ready,err=med.dispatch(ctx,.5)
             if err then assert(not ready);break end
-            if ready then assert(hp==100);charged=true end
+            if ready then assert(hp==100);charged=true;if damageAfterTreatment then medEngine=0 end end
         end
         if cancel and not seated and ctx.ped and mx==100 then med.cancel(ctx) end
         m.sync(ctx,.5,alive,function()return true end)
@@ -531,6 +541,7 @@ assert(not medical(false) and writes==2 and departures==2,"failed heal")
 ignore=false
 assert(not medical(true) and writes==2 and departures==3,"cancelled")
 medEngine=0;local beforeLeave=leaveCount;assert(not medical(false) and writes==2 and departures==3 and leaveCount==beforeLeave+1 and not siren,"disabled ambulance safely exits without charge or departure")
+medEngine=1;hp=50;assert(medical(false,true) and writes==3 and departures==3,"post-treatment fault does not repeat healing or attempt departure");medEngine=1
 return "OK"
 `,"dispatch",true)
 console.log(await test())
@@ -818,6 +829,7 @@ assert(#debits==0 and funds==10000,"no charge during dispatch")
 fail=true;frame();fail=false
 assert(#debits==0 and funds==10000,"failed equipment must not charge")
 select("Bodyguard")
+assert(row("Last: Requested equipment unavailable; no charge") and row("Last paid: $0"),"show prior failure on correct service page")
 assert(row("Equipment").value==2 and row("Duration").value==1)
 change("Duration",2);change("Equipment",2)
 assert(row("Pay by bank").detail=="$600")
