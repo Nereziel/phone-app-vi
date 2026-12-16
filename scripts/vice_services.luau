@@ -44,6 +44,7 @@ local CONFIG = {
     unfriendly_defense_distance = 8,
     police_defense_distance = 22,
     retreat_health_percent = 25,
+    show_ai_details = false, -- show individual tasks and threat evidence in the phone
     armour_chance = 0, -- optional free standard-gear armor supplementation; premium is separate
     bodyguard_vehicle_arrival = true, -- false: pedestrian arrival only
     bodyguard_trace = true, -- temporary dispatch diagnostics in vise.log
@@ -334,6 +335,12 @@ local function rebuild()
         if order.armour_total ~= nil then
             table.insert(rows, {kind = "info", label = "Armour: " .. tostring(order.armour_total)})
         end
+        if CONFIG.show_ai_details and order.last_target and order.protection then
+            local foe=order.protection.foes[order.last_target]
+            if foe and foe.reason then
+                table.insert(rows,{kind="info",label="Threat: "..foe.reason..(foe.stale and " (remembered)" or "")})
+            end
+        end
         if order.team_size then
             table.insert(rows, {kind = "info", label = string.format("Team: %d/%d", order.team_alive or 0, order.team_size)})
             table.insert(rows, {kind = "info", label = "Zone: " .. tostring(order.radius) .. " m"})
@@ -341,6 +348,18 @@ local function rebuild()
                 table.insert(rows, {kind = "info", label = string.format("Ready: %d/%d",order.team_ready or 0,order.team_size)})
             elseif order.team_fighting~=nil then
                 table.insert(rows, {kind="info", label=string.format("Defense: %d / Patrol: %d",order.team_fighting,order.team_patrolling or 0)})
+                local other=(order.team_returning or 0)+(order.team_injured or 0)+(order.team_restoring or 0)+(order.team_waiting or 0)
+                if other>0 then
+                    table.insert(rows,{kind="info",label=string.format("Return: %d / Retreat: %d",order.team_returning or 0,order.team_injured or 0)})
+                    table.insert(rows,{kind="info",label=string.format("Restore: %d / Waiting: %d",order.team_restoring or 0,order.team_waiting or 0)})
+                end
+                if CONFIG.show_ai_details then
+                    for i,m in ipairs(order.members or {}) do
+                        local foe=m.target and order.protection and order.protection.foes[m.target]
+                        local reason=foe and foe.reason and (" / "..foe.reason..(foe.stale and "*" or "")) or ""
+                        table.insert(rows,{kind="info",label=string.format("Guard %d: %s%s",i,m.status or "Awaiting task",reason)})
+                    end
+                end
             end
         end
         if order.actual_transport then

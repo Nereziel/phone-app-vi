@@ -89,6 +89,8 @@ local function stop_task(member)
     member.target=nil
     member.task=nil
     member.command=99
+    member.retryAt=nil
+    member.task_failed=nil
 end
 local function marker(ctx)
     if ctx.blip then Nav.remove_blip(ctx.blip); ctx.blip=nil end
@@ -226,8 +228,12 @@ end
 local function set_task(m,name,interval,fn)
     if m.task==name and m.command<interval then return true end
     if m.retryAt and m.command<m.retryAt then return false end
-    if not fn() then m.task=nil; m.command=0; m.retryAt=0.8; return false end
+    if not fn() then
+        m.task=nil; m.target=nil; m.command=0; m.retryAt=0.8; m.task_failed=true
+        return false
+    end
     m.retryAt=nil
+    m.task_failed=nil
     m.task=name; m.command=0; return true
 end
 local function sector_goal(ctx,m)
@@ -282,6 +288,39 @@ local function patrol(ctx,m,p,dt)
     set_task(m,"patrol",12,function() return walk(m.ped,m.goal,1.4) end)
     return "patrol"
 end
+-- Report accepted script tasks, not an assertion that the engine is
+-- actually executing them. Update on every tick, including boundary checks.
+local function summarize(ctx)
+    local fighting,patrolling,returning,injured,restoring,waiting,living=0,0,0,0,0,0,0
+    for _,m in ipairs(ctx.members) do
+        local status
+        if not m.present then status="Unavailable"
+        else
+            living+=1
+            if m.loyalty_paused then restoring+=1; status="Restoring alliance"
+            elseif m.task_failed then waiting+=1; status="Task retry"
+            elseif m.task=="defend" and m.target then fighting+=1; status="Defending"
+            elseif m.task=="retreat" or m.task=="retreat_wait" then injured+=1; status="Retreating"
+            elseif m.task=="return" then returning+=1; status="Returning"
+            elseif m.task=="patrol" or m.task=="wait" then patrolling+=1; status="Patrolling"
+            else waiting+=1; status="Awaiting task" end
+        end
+        m.status=status
+    end
+    ctx.team_alive=living
+    ctx.team_fighting=fighting
+    ctx.team_patrolling=patrolling
+    ctx.team_returning=returning
+    ctx.team_injured=injured
+    ctx.team_restoring=restoring
+    ctx.team_waiting=waiting
+    if restoring>0 then ctx.ai_status="Restoring alliance"
+    elseif fighting>0 then ctx.ai_status=string.format("Defending zone (%d/%d)",fighting,living)
+    elseif injured>0 then ctx.ai_status="Injured members retreating"
+    elseif returning>0 then ctx.ai_status="Returning to posts"
+    elseif waiting>0 then ctx.ai_status="Assigning patrol tasks"
+    else ctx.ai_status="Patrolling zone" end
+end
 function Backup.tick(ctx,dt)
     ctx.cast:tick(dt)
     if ctx.proactive==nil then ctx.proactive=true end
@@ -296,7 +335,8 @@ function Backup.tick(ctx,dt)
     local refresh=ctx.allianceTimer<=0
     if refresh then ctx.allianceTimer=2 end
     for _,m in ipairs(ctx.members) do
-        if alive(m.ped) then
+        m.present=alive(m.ped)
+        if m.present then
             living=living+1
             local link=ctx.alliances and ctx.alliances[m.ped]
             if refresh and link then
@@ -308,7 +348,7 @@ function Backup.tick(ctx,dt)
             if loyalty=="lost" then return "Patrol alliance lost" end
             m.loyalty_paused=loyalty=="paused"
             if m.loyalty_paused then
-                m.target=nil; m.task=nil; m.command=99
+                m.target=nil; m.task=nil; m.command=99; m.retryAt=nil; m.task_failed=nil
                 continue
             end
             m.command=m.command+dt
@@ -328,20 +368,19 @@ function Backup.tick(ctx,dt)
     end
     ctx.team_alive=living
     if living==0 then return "Backup team lost" end
-    if not Protection.poll(ctx,dt) then return end
+    if not Protection.poll(ctx,dt) then summarize(ctx); return end
     local elapsed=ctx.scan_timer; ctx.scan_timer=0
     local enemies=Protection.scan(ctx)
     local assignments={}
-    local fighting,returning,injuredCount=0,0,0
     -- Allocate the nearest eligible responders first. At most two members
     -- respond to one target by default so the remainder keep covering their sectors.
     local ranked={}
     for _,m in ipairs(ctx.members) do
-        if alive(m.ped) and not m.loyalty_paused then
+        if m.present and not m.loyalty_paused then
             local p=pos(m.ped)
             local cost=math.huge
             for _,e in ipairs(enemies) do
-                cost=math.min(cost,e.rank*1000+distance(p,e.position))
+                cost=math.min(cost,e.rank*1000+distance(p,e.position)-(m.target==e.ped and 12 or 0))
             end
             table.insert(ranked,{member=m,position=p,cost=cost})
         end
@@ -352,7 +391,7 @@ function Backup.tick(ctx,dt)
     end)
     for _,entry in ipairs(ranked) do
         local m=entry.member
-        if alive(m.ped) then
+        if m.present then
             local p=entry.position
             local target
             local hp=read("ENTITY::GET_ENTITY_HEALTH","h->i32",m.ped)
@@ -366,7 +405,6 @@ function Backup.tick(ctx,dt)
                 target=Protection.pick(available,p,m.target,assignments)
             end
             if injured and #enemies>0 then
-                injuredCount=injuredCount+1
                 if m.target or m.task=="defend" then stop_task(m) end
                 m.goal=nil
                 if distance(p,m.post)>3 then
@@ -376,7 +414,6 @@ function Backup.tick(ctx,dt)
                         return call("TASK::TASK_STAND_STILL","h,i32->",m.ped,5000)
                     end)
                 end
-                returning=returning+1
             elseif target then
                 if target~=m.target then
                     if m.target then stop_task(m) end
@@ -385,19 +422,13 @@ function Backup.tick(ctx,dt)
                 if set_task(m,"defend",1.2,function() return Protection.engage(ctx,m.ped,target) end) then
                     m.target=target
                     assignments[target]=(assignments[target] or 0)+1
-                    fighting=fighting+1
                 end
-            elseif patrol(ctx,m,p,elapsed)=="return" then
-                returning=returning+1
+            else
+                patrol(ctx,m,p,elapsed)
             end
         end
     end
-    ctx.team_fighting=fighting
-    ctx.team_patrolling=math.max(0,living-fighting-returning)
-    ctx.team_injured=injuredCount
-    if fighting>0 then ctx.ai_status=string.format("Defending zone (%d/%d)",fighting,living)
-    elseif returning>0 then ctx.ai_status="Returning to posts"
-    else ctx.ai_status="Patrolling zone" end
+    summarize(ctx)
 end
 function Backup.relocate(ctx)
     if Location.of(ctx.owner)~=0 then return false,"Move outdoors first" end
