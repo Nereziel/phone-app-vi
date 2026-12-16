@@ -273,9 +273,7 @@ function Backup.tick(ctx,dt)
     local customerInside=inside(ctx,pos(ctx.owner),0) and Location.of(ctx.owner)==0
     if not customerInside and ctx.protection then
         -- Drop customer threats immediately. Team self-defense stays active.
-        for ped,foe in pairs(ctx.protection.foes) do
-            if foe.victim==ctx.owner then ctx.protection.foes[ped]=nil end
-        end
+        Protection.drop_victim(ctx,ctx.owner)
     end
     ctx.scan_timer=ctx.scan_timer+dt
     local living=0

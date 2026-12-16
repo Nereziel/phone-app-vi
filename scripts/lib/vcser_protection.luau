@@ -49,6 +49,40 @@ Protection.within=within
 function Protection.forget(ctx,h)
     if ctx.protection and ctx.protection.foes then ctx.protection.foes[h]=nil end
 end
+-- Retain separate confirmed evidence per victim. A fresh attack on a
+-- teammate must not overwrite remembered evidence of an attack on the owner.
+local function best_confirmed(ctx,confirmed,now,victims)
+    local best,victim,evidence
+    for v,info in pairs(confirmed) do
+        if info.expires<=now or (victims and not victims[v]) then
+            confirmed[v]=nil
+        else
+            local rank=if v==ctx.owner then 1 else 2
+            if not best or rank<best or (rank==best and v<victim) then
+                best,victim,evidence=rank,v,info
+            end
+        end
+    end
+    return best,victim,evidence
+end
+
+function Protection.drop_victim(ctx,victim)
+    local s=ctx.protection
+    if not s then return end
+    for h,foe in pairs(s.foes) do
+        local confirmed=foe.confirmed or {}
+        confirmed[victim]=nil
+        if foe.victim==victim then
+            local rank,v,info=best_confirmed(ctx,confirmed,s.now,nil)
+            if rank then
+                foe.rank,foe.victim,foe.expires=rank,v,info.expires
+            else
+                s.foes[h]=nil
+            end
+        end
+    end
+end
+
 local function victim_allowed(ctx,v,p)
     if not p then return false end
     local center,radius=boundary(ctx)
@@ -178,7 +212,8 @@ function Protection.scan(ctx)
     for h in pairs(candidates) do
         local old=s.foes[h]
         if eligible(ctx,h) then
-            local best,reason,victim
+            local confirmed=old and old.confirmed or {}
+            local fresh={}
             for v,info in pairs(victims) do
                 local evidence
                 if info.source==h then evidence="damage"
@@ -187,14 +222,16 @@ function Protection.scan(ctx)
                 elseif read("PED::GET_MELEE_TARGET_FOR_PED","h->h",h)==v then evidence="melee"
                 elseif read("PED::IS_PED_IN_COMBAT","h,h->b",h,v)==true then evidence="combat" end
                 if evidence then
-                    local rank=if v==ctx.owner then 1 else 2
-                    if not best or rank<best then best,reason,victim=rank,evidence,v end
+                    confirmed[v]={expires=s.now+3,reason=evidence}
+                    fresh[v]=true
+                    if v==ctx.owner then identified=true end
                 end
             end
-            -- Escort only. Re-evaluate ambient hostility every pass, without
-            -- carrying it past the end of a pursuit or a relationship change.
-            if not best and ctx.proactive and victims[ctx.owner] and
-                not (old and old.rank<=2 and old.expires>s.now) then
+            local best,victim,proof=best_confirmed(ctx,confirmed,s.now,victims)
+            local reason=proof and proof.reason
+            -- Re-evaluate ambient hostility every pass, without carrying it
+            -- past the end of a pursuit or a relationship change.
+            if not best and ctx.proactive and victims[ctx.owner] then
                 local d=dist(ownerPos,pos(h))
                 local relation=read("PED::GET_RELATIONSHIP_BETWEEN_PEDS","h,h->u32",h,ctx.owner)
                 if type(wanted)=="number" and wanted>0 and d<=22
@@ -205,18 +242,13 @@ function Protection.scan(ctx)
                 end
             end
             if best then
-                if best==1 then identified=true end
                 if not old or old.rank~=best then
-                    vise.log("Vice protection: "..(ctx.center and "backup" or "guard").." "..reason.." against "..(best==1 and "customer" or "team"))
+                    vise.log("Vice protection: "..(ctx.center and "backup" or "guard").." "..reason.." against "..(victim==ctx.owner and "customer" or "team"))
                 end
-                old={rank=best,expires=s.now+3,victim=victim}
-            elseif old and old.rank==3 then
-                old=nil
-            end
-            if old and old.expires>s.now and victims[old.victim] then
-                s.foes[h]=old
-                local stale=ctx.proactive and not best
-                table.insert(result,{ped=h,rank=old.rank,position=pos(h),stale=stale})
+                local expires=proof and proof.expires or s.now+3
+                s.foes[h]={rank=best,expires=expires,victim=victim,confirmed=confirmed}
+                local stale=ctx.proactive and best<=2 and not fresh[victim]
+                table.insert(result,{ped=h,rank=best,position=pos(h),stale=stale})
             else s.foes[h]=nil end
         else s.foes[h]=nil end
     end
