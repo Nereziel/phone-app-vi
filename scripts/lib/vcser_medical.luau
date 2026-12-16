@@ -265,11 +265,18 @@ function Medical.stop(c)
     releaseModel(c)
     if exists(c.ride) then
         call("VEHICLE::SET_VEHICLE_SIREN","h,b->",c.ride,false)
+        if exists(c.ped) and driving(c) then
+            call("TASK::TASK_VEHICLE_TEMP_ACTION","h,h,i32,i32->",c.ped,c.ride,27,1500)
+        end
         local b=buffer.create(16)
         buffer.writestring(b,0,c.ride)
         call("ENTITY::SET_VEHICLE_AS_NO_LONGER_NEEDED","buf->",b)
+        c.ride=nil
     end
-    if exists(c.ped) then call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS","h,b->",c.ped,false) end
+    if exists(c.ped) and c.ped~=c.owner then
+        if insideCar(c.ped)==false then pcall(NPC.clear_tasks,c.ped,false) end
+        call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS","h,b->",c.ped,false)
+    end
     if c.cast then c.cast:cleanup("release") end
 end
 return Medical

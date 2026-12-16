@@ -1063,7 +1063,20 @@ function AI.stop(ctx)
         call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS","h,b->",ctx.ped,false)
         -- Hand NPC and vehicle back to the world without forcing an exit.
     end
-    if ctx.cast then ctx.cast:cleanup("release") end
+    if ctx.cast then
+        -- A cancelled async spawn can be tracked without reaching dispatch's
+        -- adoption step. Reset only tracked NPCs, never arbitrary candidates.
+        if type(ctx.cast.peds)=="function" then
+            for _,ped in ipairs(ctx.cast:peds()) do
+                if ped~=ctx.ped and ped~=ctx.owner and exists(ped) then
+                    if not vehicle_of(ped) then NPC.clear_tasks(ped,false) end
+                    call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS","h,b->",ped,false)
+                end
+            end
+        end
+        ctx.cast:cleanup("release")
+    end
+    ctx.spawn_result=nil
     release_vehicle(ctx)
     tracing=false
 end
