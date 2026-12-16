@@ -221,6 +221,18 @@ assert(#entries==1,"do not interrupt entry before timeout")
 ai.dispatch(boarding,2.1)
 assert(#entries==2 and entries[2]==1,"retry alternate passenger seat")
 riding=false; ai.dispatch(boarding,.2);assert(not boarding.board_attempt,"cancel stale boarding")
+-- If another ped takes the reserved seat, try a free alternative immediately.
+local occupied={owner=owner,ped=guard,cast=cast,ai="walk",mode="follow",armed=false,
+    allied=true,group_timer=99,elapsed=0,phase_time=0,command_time=99,scan_timer=0}
+riding=true;seatTaken=false;entries={}
+ai.dispatch(occupied,.5)
+seatTaken=true
+ai.dispatch(occupied,.2)
+assert(#entries==2 and entries[1]==0 and entries[2]==1,"occupied seat must trigger alternate entry")
+carSpeed=5
+ai.dispatch(occupied,.2)
+assert(not occupied.board_attempt and #entries==2,"cancel entry when car starts moving")
+riding=false;seatTaken=false;carSpeed=0
 local center={x=100,y=200,z=30}
 local function patrolMember(ped)
     return {ped=ped,post=center,goal=center,command=99,patrol_wait=0}
