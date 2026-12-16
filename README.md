@@ -34,7 +34,7 @@ Bodyguard and Backup share vcser_protection.luau. Both poll for damage and melee
 
 Both services check the customer's immediate area about every 150 ms and cache the last wide candidate set. The proactive relationship policy can be disabled with `CONFIG.proactive_defense = false`; `CONFIG.defend_wanted_police = false` disables the wanted-level-only rule, while confirmed attacks still count. They can intervene before damage for relationship 4 within 8 m, relationship 5 within 18 m, or police within 22 m while wanted. These are maximum distances for sampled NPCs. Direct attacks take priority. Backup protects the customer only while both customer and target are inside the patrol zone. Members keep patrolling and defending themselves when the customer leaves.
 
-The design draws on [Kerosene](https://github.com/ACDevkit/Kerosene/blob/HEAD/src/bodyguards.cpp) for threat memory and assignments and [WorldSmith](https://git.gtahub.st/WorldSmith/WorldSmithTrainerVI/src/branch/main/core/src/people.rs) for melee checks and target registration. Nearby probes are bounded. Check vise.log for "Vice protection v8 loaded". The loyalty watchdog checks explicit combat against the customer or a friendly target every 250 ms, clears the task, refreshes the alliance and pauses new assignments until the fight stops. Three recovery attempts within 30 seconds end the affected service; a stray hit or aiming alone does not count. The current player relationship group is excluded from threat selection, and existing targets are dropped immediately when they become friendly. These guards are inspired by [Kerosene's verified bodyguard research](https://kerosene.gg/research/peds/bodyguards/) and use the VISE 1.0.2.1 native profile. The watchdog is offline-tested; actual engine behavior still needs in-game verification. Task acceptance only confirms the script call. Verify the NPC response in game.
+The design draws on [Kerosene](https://github.com/ACDevkit/Kerosene/blob/HEAD/src/bodyguards.cpp) for threat memory and assignments and [WorldSmith](https://git.gtahub.st/WorldSmith/WorldSmithTrainerVI/src/branch/main/core/src/people.rs) for melee checks and target registration. Nearby probes are bounded. Check vise.log for "Vice protection v9 loaded". The loyalty watchdog checks explicit combat against the customer or a friendly target every 250 ms, clears the task, refreshes the alliance and pauses new assignments until the fight stops. Three recovery attempts within 30 seconds end the affected service; a stray hit or aiming alone does not count. The current player relationship group is excluded from threat selection, and existing targets are dropped immediately when they become friendly. These guards are inspired by [Kerosene's verified bodyguard research](https://kerosene.gg/research/peds/bodyguards/) and use the VISE 1.0.2.1 native profile. The watchdog is offline-tested; actual engine behavior still needs in-game verification. Task acceptance only confirms the script call. Verify the NPC response in game.
 
 ## Location and map
 
@@ -87,7 +87,7 @@ Each order randomly starts from a curated roster of eight private-security and s
 
 ## Backup - area security
 
-Select **Backup** in the phone app, choose a duration and patrol radius (40, 60 or 90 m), and confirm. Default cost: $2,500 for 10 minutes. A team of four NPCs from the curated security roster is deployed at separated pedestrian positions in a fixed zone centred on the customer's location when the order is submitted. The app attempts to mark the radius on the map. This version deploys the team on foot; it does not dispatch a shared vehicle.
+Select **Backup** in the phone app, choose a duration and patrol radius (40, 60 or 90 m), and confirm. Default cost: $2,500 for 10 minutes. A team of four NPCs by default from the curated security roster is deployed at separated pedestrian positions in a fixed zone centred on the customer's location when the order is submitted. The app attempts to mark the radius on the map. This version deploys the team on foot; it does not dispatch a shared vehicle.
 
 - The team patrols its assigned posts and engages confirmed attackers of the customer (while inside the zone) or team members, rather than neutral NPCs.
 - If a guard or target leaves the boundary, the AI clears its combat task and issues a return-to-zone task. The engine can still temporarily carry NPCs across the boundary.
@@ -149,3 +149,22 @@ Upstream documentation: https://github.com/letilav0/VISE
 
 
 Protection observation cache: Bodyguard and Backup share raw health/melee samples, attacker lookups and copied nearby-ped arrays only within one script tick. Each order owns its damage history, threats and patrol boundary. Remote or different-interior team members still use local probes; failed or saturated nearby arrays retain the fallback. No native pointer is cached.
+
+
+### AI configuration
+
+Edit `CONFIG` in `scripts/vice_services.luau` and reload the script outside an active order. Values are validated at order creation; defaults preserve the existing behavior. Distances are metres, timeouts seconds.
+
+| Setting | Default | Accepted range |
+|---|---:|---|
+| `bodyguard_defense_radius` | 30 | 10–30 |
+| `bodyguard_hold_radius` | 18 | 8–30 |
+| `bodyguard_regroup_distance` / `bodyguard_regroup_resume` | 35 / 18 | 15–80 / 5–50 (resume at least 3 below regroup) |
+| `bodyguard_lost_distance` / `bodyguard_lost_timeout` | 180 / 15 | 60–300 (at least regroup +20) / 5–60 |
+| `bodyguard_stuck_timeout` / `backup_stuck_timeout` | 6 / 6 | 3–15 |
+| `backup_team_size` / `backup_responders_per_target` | 4 / 2 | 2–6 / 1–team size |
+| `hostile_defense_distance` / `unfriendly_defense_distance` | 18 / 8 | 0–25 / 0–15 |
+| `police_defense_distance` | 22 | 0–25 |
+| `retreat_health_percent` | 25 | 5–50 |
+
+Zero ambient distances disable those proactive rules, never confirmed attacks. `backup_proactive_defense` and `backup_defend_wanted_police` optionally override the common flags; `nil` inherits them. The patrol radius remains the phone option, and the configured team price stays flat regardless of team size. Larger teams may need more time and suitable spawn positions; live performance is unverified.

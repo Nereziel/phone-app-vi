@@ -3,6 +3,41 @@ local NPC = require("npc_director")
 local Location = require("vcser_location")
 local Nearby = require("vcser_nearby")
 local Protection = {}
+-- One validated settings snapshot per order. Defaults preserve existing behavior.
+local function bounded(value,default,lo,hi)
+    local n=tonumber(value)
+    if not n or n~=n or math.abs(n)==math.huge then return default end
+    return math.clamp(n,lo,hi)
+end
+function Protection.configure(ctx,config,backup)
+    local regroup=bounded(config.bodyguard_regroup_distance,35,15,80)
+    ctx.ai_settings={
+        defense_radius=bounded(config.bodyguard_defense_radius,30,10,30),
+        hold_radius=bounded(config.bodyguard_hold_radius,18,8,30),
+        regroup_distance=regroup,
+        regroup_resume=math.min(regroup-3,bounded(config.bodyguard_regroup_resume,18,5,50)),
+        lost_distance=math.max(regroup+20,bounded(config.bodyguard_lost_distance,180,60,300)),
+        lost_timeout=bounded(config.bodyguard_lost_timeout,15,5,60),
+        stuck_timeout=bounded(backup and config.backup_stuck_timeout or config.bodyguard_stuck_timeout,6,3,15),
+        team_size=math.floor(bounded(config.backup_team_size,4,2,6)),
+        responders=math.floor(bounded(config.backup_responders_per_target,2,1,6)),
+        hostile_distance=bounded(config.hostile_defense_distance,18,0,25),
+        unfriendly_distance=bounded(config.unfriendly_defense_distance,8,0,15),
+        pursuit_distance=bounded(config.police_defense_distance,22,0,25),
+        retreat_health=bounded(config.retreat_health_percent,25,5,50)/100,
+    }
+    ctx.ai_settings.responders=math.min(ctx.ai_settings.team_size,ctx.ai_settings.responders)
+    ctx.proactive=config.proactive_defense~=false
+    ctx.defend_wanted_police=config.defend_wanted_police~=false
+    if backup then
+        if config.backup_proactive_defense~=nil then ctx.proactive=config.backup_proactive_defense~=false end
+        if config.backup_defend_wanted_police~=nil then ctx.defend_wanted_police=config.backup_defend_wanted_police~=false end
+    end
+end
+function Protection.setting(ctx,key,default)
+    local value=ctx.ai_settings and ctx.ai_settings[key]
+    return if value~=nil then value else default
+end
 local function read(name,sig,...)
     local ok,a,b,c=pcall(vise.native.call,name,sig,...)
     if ok then return a,b,c end
@@ -31,8 +66,8 @@ end
 -- Fixed posts are independent of the customer's current position.
 local function boundary(ctx)
     if ctx.center then return ctx.center,ctx.radius end
-    if ctx.mode=="hold" then return ctx.hold_point or pos(ctx.ped),18 end
-    return nil,30
+    if ctx.mode=="hold" then return ctx.hold_point or pos(ctx.ped),Protection.setting(ctx,"hold_radius",18) end
+    return nil,Protection.setting(ctx,"defense_radius",30)
 end
 local function within(ctx,h)
     local p=pos(h)
@@ -267,10 +302,13 @@ function Protection.scan(ctx)
             if not best and ctx.proactive and victims[ctx.owner] then
                 local d=dist(ownerPos,pos(h))
                 local relation=read("PED::GET_RELATIONSHIP_BETWEEN_PEDS","h,h->u32",h,ctx.owner)
-                if type(wanted)=="number" and wanted>0 and d<=22
+                local pursuit=Protection.setting(ctx,"pursuit_distance",22)
+                local hostile=Protection.setting(ctx,"hostile_distance",18)
+                local unfriendly=Protection.setting(ctx,"unfriendly_distance",8)
+                if type(wanted)=="number" and wanted>0 and pursuit>0 and d<=pursuit
                     and read("PED::_IS_PED_A_COP","h->b",h)==true then
                     best,reason,victim=3,"pursuit",ctx.owner
-                elseif (relation==5 and d<=18) or (relation==4 and d<=8) then
+                elseif (relation==5 and hostile>0 and d<=hostile) or (relation==4 and unfriendly>0 and d<=unfriendly) then
                     best,reason,victim=3,"hostile relation "..relation,ctx.owner
                 end
             end
@@ -414,5 +452,5 @@ function Protection.restore(ctx)
         call("PED::SET_PED_RELATIONSHIP_GROUP_HASH","h,u32->",ctx.ped,ctx.original_group)
     end
 end
-vise.log("Vice protection v8 loaded")
+vise.log("Vice protection v9 loaded")
 return Protection

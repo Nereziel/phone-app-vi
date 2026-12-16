@@ -320,6 +320,12 @@ fourTeam.is_friendly=function(p)return p==attacker end
 backup.tick(fourTeam,.02)
 for _,m in ipairs(fourTeam.members) do assert(not m.target,"new friendly target must be cleared immediately") end
 attitude=3
+local limited={owner=owner,cast=cast,center=center,radius=40,scan_timer=0,
+    members={patrolMember(squad),patrolMember(second)}}
+mods.vcser_protection.configure(limited,{backup_team_size=2,backup_responders_per_target=1},true)
+attitude=5;sample=0;backup.tick(limited,.7)
+assert(limited.team_fighting==1,"configured responder limit")
+attitude=3
 -- Simultaneous owner and team evidence must survive independently.
 edge=true; ownerOutside=false; inFight=true; teamThreat=true; sample=0; candidates={attacker}
 local memoryZone={owner=owner,cast=cast,center=center,radius=40,scan_timer=0,
@@ -339,6 +345,18 @@ edge=false;ownerOutside=false
 -- The same owner is sampled only once in a frame; each order retains its
 -- own damage history, and the next frame always observes fresh data.
 local protect=mods.vcser_protection
+local settings={}
+protect.configure(settings,{bodyguard_regroup_distance=20,bodyguard_regroup_resume=99,
+    bodyguard_lost_distance=1,bodyguard_defense_radius=100,backup_team_size=99,
+    backup_responders_per_target=99,backup_proactive_defense=false,
+    backup_defend_wanted_police=false,retreat_health_percent=0/0},true)
+assert(settings.ai_settings.regroup_resume==17 and settings.ai_settings.lost_distance==60,"clamped hysteresis")
+assert(settings.ai_settings.defense_radius==30 and settings.ai_settings.team_size==6 and
+    settings.ai_settings.responders==6 and settings.ai_settings.retreat_health==.25,"bounded settings")
+assert(not settings.proactive and not settings.defend_wanted_police,"backup overrides")
+local defaults={}
+protect.configure(defaults,{},false)
+assert(defaults.ai_settings.team_size==4 and defaults.ai_settings.regroup_distance==35 and defaults.proactive,"legacy defaults")
 local near=mods.vcser_nearby
 local oldCopy=near.copy
 local oldNative=vise.native.call
@@ -363,6 +381,14 @@ protect.scan(one);protect.scan(two)
 assert(hpReads==2 and nearReads==2,"no cross-frame cache")
 assert(one.protection.foes~=two.protection.foes,"no shared threat state")
 near.copy=oldCopy;vise.native.call=oldNative;source=nil
+-- Disable ambient aggression without disabling confirmed self-defense.
+local passive={owner=owner,ped=guard}
+protect.configure(passive,{hostile_defense_distance=0,unfriendly_defense_distance=0,police_defense_distance=0},false)
+attitude=5;wanted=2;cop=true;inFight=false;candidates={attacker};sample=0
+protect.poll(passive,.5);assert(#protect.scan(passive)==0,"disabled proactive distance rules")
+inFight=true;sample=0;protect.poll(passive,.5)
+assert(protect.pick(protect.scan(passive),center)==attacker,"confirmed attack still protected")
+inFight=false;attitude=3;wanted=0;cop=false
 -- Stalled patrol routes are replaced before their normal 16-second expiry.
 local stuck=patrolMember(squad)
 stuck.goal={x=115,y=200,z=30}

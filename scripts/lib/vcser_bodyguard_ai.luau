@@ -486,8 +486,7 @@ function AI.begin(ctx,config)
     ctx.rifle_loadout=config.rifle_loadout
     ctx.armour_chance=math.clamp(tonumber(config.armour_chance) or 0.6,0,1)
     ctx.mode="follow"
-    ctx.proactive=config.proactive_defense~=false
-    ctx.defend_wanted_police=config.defend_wanted_police~=false
+    Protection.configure(ctx,config,false)
     ctx.cast=NPC.Director.new({default_cleanup_mode="release",auto_cleanup_on_unload=false,
         prune_dead_on_tick=false})
     ctx.elapsed=0
@@ -838,7 +837,7 @@ local function follow_owner(ctx,p,g,elapsed,name,status,fast,needsMovement)
         ctx.move_progress={name=name,position=g,stalled=0}
     else
         progress.stalled+=elapsed
-        if progress.stalled>=6 then
+        if progress.stalled>=Protection.setting(ctx,"stuck_timeout",6) then
             NPC.clear_tasks(ctx.ped,false)
             ctx.command_time=999
             ctx.move_progress={name=name,position=g,stalled=0}
@@ -895,7 +894,7 @@ function AI.tick(ctx,dt)
     local p,g=pos(ctx.owner),pos(ctx.ped)
     if not p or not g then return "Bodyguard unavailable" end
     if ctx.last_target and (not alive(ctx.last_target) or Protection.friendly(ctx,ctx.last_target) or not Protection.within(ctx,ctx.last_target)
-        or (ctx.mode=="hold" and ctx.hold_point and distance(g,ctx.hold_point)>18)) then
+        or (ctx.mode=="hold" and ctx.hold_point and distance(g,ctx.hold_point)>Protection.setting(ctx,"hold_radius",18))) then
         Protection.forget(ctx,ctx.last_target)
         NPC.clear_tasks(ctx.ped,false)
         ctx.last_target=nil
@@ -908,9 +907,9 @@ function AI.tick(ctx,dt)
     ctx.scan_timer=0
     read_armour(ctx)
     local d=distance(p,g)
-    if ctx.mode~="hold" and d>180 then
+    if ctx.mode~="hold" and d>Protection.setting(ctx,"lost_distance",180) then
         ctx.lost_time=(ctx.lost_time or 0)+elapsed
-        if ctx.lost_time>15 then return "Bodyguard could not keep up" end
+        if ctx.lost_time>Protection.setting(ctx,"lost_timeout",15) then return "Bodyguard could not keep up" end
     else ctx.lost_time=0 end
 
     local v=vehicle_of(ctx.owner)
@@ -937,7 +936,8 @@ function AI.tick(ctx,dt)
         local ownerInterior,guardInterior=Location.of(ctx.owner),Location.of(ctx.ped)
         local separated=ownerInterior~=nil and guardInterior~=nil and
             (ownerInterior~=guardInterior or (ownerInterior~=0 and math.abs(p.z-g.z)>3))
-        ctx.regrouping=d>35 or (ctx.regrouping and d>18)
+        ctx.regrouping=d>Protection.setting(ctx,"regroup_distance",35)
+            or (ctx.regrouping and d>Protection.setting(ctx,"regroup_resume",18))
         if separated or ctx.regrouping then
             cancel_board(ctx)
             if ctx.last_target then
@@ -957,7 +957,7 @@ function AI.tick(ctx,dt)
     -- Injured guards retreat from confirmed threats and do not become invincible.
     if ctx.mode=="hold" then
         ctx.hold_point=ctx.hold_point or g
-        if distance(g,ctx.hold_point)>14 then
+        if distance(g,ctx.hold_point)>Protection.setting(ctx,"hold_radius",18)-4 then
             if ctx.last_target then NPC.clear_tasks(ctx.ped,false); ctx.last_target=nil; ctx.command_time=999 end
             next_task(ctx,"return_post","Returning to post",function()
                 local q=ctx.hold_point
@@ -979,7 +979,7 @@ function AI.tick(ctx,dt)
         ctx.last_target=nil
         if ctx.mode~="hold" then ctx.allied=sync_group(ctx,true) end
     end
-    if t and h<0.25 then
+    if t and h<Protection.setting(ctx,"retreat_health",0.25) then
         ctx.move_progress=nil
         cancel_board(ctx)
         ctx.last_target=t
