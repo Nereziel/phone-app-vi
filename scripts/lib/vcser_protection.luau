@@ -49,6 +49,40 @@ Protection.within=within
 function Protection.forget(ctx,h)
     if ctx.protection and ctx.protection.foes then ctx.protection.foes[h]=nil end
 end
+-- Retain separate confirmed evidence per victim. A fresh attack on a
+-- teammate must not overwrite remembered evidence of an attack on the owner.
+local function best_confirmed(ctx,confirmed,now,victims)
+    local best,victim,evidence
+    for v,info in pairs(confirmed) do
+        if info.expires<=now or (victims and not victims[v]) then
+            confirmed[v]=nil
+        else
+            local rank=if v==ctx.owner then 1 else 2
+            if not best or rank<best or (rank==best and v<victim) then
+                best,victim,evidence=rank,v,info
+            end
+        end
+    end
+    return best,victim,evidence
+end
+
+function Protection.drop_victim(ctx,victim)
+    local s=ctx.protection
+    if not s then return end
+    for h,foe in pairs(s.foes) do
+        local confirmed=foe.confirmed or {}
+        confirmed[victim]=nil
+        if foe.victim==victim then
+            local rank,v,info=best_confirmed(ctx,confirmed,s.now,nil)
+            if rank then
+                foe.rank,foe.victim,foe.expires=rank,v,info.expires
+            else
+                s.foes[h]=nil
+            end
+        end
+    end
+end
+
 local function victim_allowed(ctx,v,p)
     if not p then return false end
     local center,radius=boundary(ctx)
@@ -60,12 +94,21 @@ local function victim_allowed(ctx,v,p)
     end
     return true
 end
+-- The customer's story companions and other paid services are never targets,
+-- even when the game reports a hostile task or old damage from them.
+function Protection.friendly(ctx,h)
+    if not handle(h) then return false end
+    if h==ctx.owner or h==ctx.ped then return true end
+    if ctx.is_friendly and ctx.is_friendly(h) then return true end
+    for _,m in ipairs(ctx.members or {}) do if h==m.ped then return true end end
+    if handle(ctx.party) and read("PED::IS_PED_GROUP_MEMBER","h,h,b->b",h,ctx.party,false)==true then return true end
+    local side=read("PED::GET_PED_RELATIONSHIP_GROUP_HASH","h->u32",ctx.owner)
+    local other=read("PED::GET_PED_RELATIONSHIP_GROUP_HASH","h->u32",h)
+    return type(side)=="number" and side~=0 and type(other)=="number" and side%4294967296==other%4294967296
+end
 local function eligible(ctx,h)
-    if h==ctx.owner or h==ctx.ped or not live(h) then return false end
-    if ctx.is_friendly and ctx.is_friendly(h) then return false end
-    for _,m in ipairs(ctx.members or {}) do if h==m.ped then return false end end
+    if not live(h) or Protection.friendly(ctx,h) then return false end
     if read("PED::IS_PED_A_PLAYER","h->b",h)~=false then return false end
-    if handle(ctx.party) and read("PED::IS_PED_GROUP_MEMBER","h,h,b->b",h,ctx.party,false) then return false end
     return within(ctx,h)
 end
 
@@ -169,7 +212,8 @@ function Protection.scan(ctx)
     for h in pairs(candidates) do
         local old=s.foes[h]
         if eligible(ctx,h) then
-            local best,reason,victim
+            local confirmed=old and old.confirmed or {}
+            local fresh={}
             for v,info in pairs(victims) do
                 local evidence
                 if info.source==h then evidence="damage"
@@ -178,14 +222,16 @@ function Protection.scan(ctx)
                 elseif read("PED::GET_MELEE_TARGET_FOR_PED","h->h",h)==v then evidence="melee"
                 elseif read("PED::IS_PED_IN_COMBAT","h,h->b",h,v)==true then evidence="combat" end
                 if evidence then
-                    local rank=if v==ctx.owner then 1 else 2
-                    if not best or rank<best then best,reason,victim=rank,evidence,v end
+                    confirmed[v]={expires=s.now+3,reason=evidence}
+                    fresh[v]=true
+                    if v==ctx.owner then identified=true end
                 end
             end
-            -- Escort only. Re-evaluate ambient hostility every pass, without
-            -- carrying it past the end of a pursuit or a relationship change.
-            if not best and ctx.proactive and victims[ctx.owner] and
-                not (old and old.rank<=2 and old.expires>s.now) then
+            local best,victim,proof=best_confirmed(ctx,confirmed,s.now,victims)
+            local reason=proof and proof.reason
+            -- Re-evaluate ambient hostility every pass, without carrying it
+            -- past the end of a pursuit or a relationship change.
+            if not best and ctx.proactive and victims[ctx.owner] then
                 local d=dist(ownerPos,pos(h))
                 local relation=read("PED::GET_RELATIONSHIP_BETWEEN_PEDS","h,h->u32",h,ctx.owner)
                 if type(wanted)=="number" and wanted>0 and d<=22
@@ -196,18 +242,13 @@ function Protection.scan(ctx)
                 end
             end
             if best then
-                if best==1 then identified=true end
                 if not old or old.rank~=best then
-                    vise.log("Vice protection: "..(ctx.center and "backup" or "guard").." "..reason.." against "..(best==1 and "customer" or "team"))
+                    vise.log("Vice protection: "..(ctx.center and "backup" or "guard").." "..reason.." against "..(victim==ctx.owner and "customer" or "team"))
                 end
-                old={rank=best,expires=s.now+3,victim=victim}
-            elseif old and old.rank==3 then
-                old=nil
-            end
-            if old and old.expires>s.now and victims[old.victim] then
-                s.foes[h]=old
-                local stale=ctx.proactive and not best
-                table.insert(result,{ped=h,rank=old.rank,position=pos(h),stale=stale})
+                local expires=proof and proof.expires or s.now+3
+                s.foes[h]={rank=best,expires=expires,victim=victim,confirmed=confirmed}
+                local stale=ctx.proactive and best<=2 and not fresh[victim]
+                table.insert(result,{ped=h,rank=best,position=pos(h),stale=stale})
             else s.foes[h]=nil end
         else s.foes[h]=nil end
     end
@@ -256,7 +297,8 @@ function Protection.align(ctx)
     ctx.original_group=ctx.original_group or current
     ctx.original_home=ctx.original_home or home
     -- VISE name for 0x0E8BD0B87E6522A1 (ViceHook _SET_PED_LAW_BEHAVIOUR).
-    if not ctx.lawConfigured then ctx.lawConfigured=call("LAW::_SET_MISSION_ENTITY_BEHAVIOUR","h,i32->",ped,0) end
+    -- Engine scripts may reset the law behavior after dispatch.
+    ctx.lawConfigured=call("LAW::_SET_MISSION_ENTITY_BEHAVIOUR","h,i32->",ped,0)
     local ally=vise.joaat("rel_player_ally")%4294967296
     local desired=ctx.usePlayerSide and side or ally
     if home~=desired then call("PED::SET_PED_RELATIONSHIP_GROUP_DEFAULT_HASH","h,u32->",ped,desired) end
@@ -280,13 +322,48 @@ function Protection.align(ctx)
         end
         ctx.shield=nil
     end
-    if ctx.shield~=side and call("ENTITY::SET_ENTITY_CAN_BE_DAMAGED_BY_RELATIONSHIP_GROUP","h,b,u32->",ped,false,side) then
+    if call("ENTITY::SET_ENTITY_CAN_BE_DAMAGED_BY_RELATIONSHIP_GROUP","h,b,u32->",ped,false,side) then
         ctx.shield=side
     end
     ctx.hostileRelation=type(relation)=="number" and relation>=4
     local matched=group(ped)==desired and group(ped,true)==desired
         and type(relation)=="number" and relation>=0 and relation<=2
     return matched,side,desired,relation
+end
+
+-- A faction readback alone cannot cancel a combat task installed by the
+-- engine. Check explicit combat with a friendly, not just aiming or stray hits.
+-- See Kerosene's in-game loyalty research; use VISE's named 1.0.2.1 natives.
+function Protection.watchdog(ctx,link,dt)
+    local w=link.loyalty or {now=0,nextCheck=0,nextReset=0,turns={}}
+    link.loyalty=w
+    w.now+=dt
+    if w.now<w.nextCheck then return w.blocked and "paused" or nil end
+    w.nextCheck=w.now+0.25
+    local ped=link.ped
+    local target=read("PED::GET_CURRENT_TARGET_FOR_PED","h->h",ped)
+    local hostile=read("PED::IS_PED_IN_COMBAT","h,h->b",ped,ctx.owner)==true
+    if not hostile and handle(target) and target~=ped and Protection.friendly(ctx,target) then
+        hostile=read("PED::IS_PED_IN_COMBAT","h,h->b",ped,target)==true
+    end
+    if not hostile then
+        w.blocked=false
+        return nil
+    end
+    w.blocked=true
+    if w.now>=w.nextReset then
+        w.nextReset=w.now+1
+        local recent={}
+        for _,t in ipairs(w.turns) do if w.now-t<=30 then table.insert(recent,t) end end
+        table.insert(recent,w.now)
+        w.turns=recent
+        NPC.clear_tasks(ped,false)
+        Protection.align(link)
+        if handle(target) and Protection.friendly(ctx,target) then Protection.forget(ctx,target) end
+        vise.log("Vice protection: friendly combat interrupted ("..#recent.."/3)")
+        if #recent>=3 then return "lost" end
+    end
+    return "paused"
 end
 
 function Protection.restore(ctx)
@@ -304,5 +381,5 @@ function Protection.restore(ctx)
         call("PED::SET_PED_RELATIONSHIP_GROUP_HASH","h,u32->",ctx.ped,ctx.original_group)
     end
 end
-vise.log("Vice protection v6 loaded")
+vise.log("Vice protection v7 loaded")
 return Protection

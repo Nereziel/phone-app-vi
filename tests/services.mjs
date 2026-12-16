@@ -77,6 +77,7 @@ local wanted,cop,attitude,busy=0,false,3,false
 local ownerOutside,edge=false,false
 local guardX,customerX,returnX=nil,nil,nil
 local injuredMember,weaponReady=nil,false
+local teamThreat=false
 local hitFlag,melee,registered,outside=false,nil,nil,false
 local otherAttacker=string.rep("r",16)
 local second=string.rep("s",16)
@@ -125,12 +126,12 @@ vise.native.call=function(n,s,a,b,x,y,z,out1,out2,...)
     if n=="PED::REMOVE_PED_FROM_GROUP" then joined=false end
     if n=="LAW::_SET_MISSION_ENTITY_BEHAVIOUR" then law=b end
     if n=="ENTITY::SET_ENTITY_CAN_BE_DAMAGED_BY_RELATIONSHIP_GROUP" then assert(x==11);damage=b end
-    if n=="PED::GET_PED_RELATIONSHIP_GROUP_HASH" then return a==owner and 11 or group end
+    if n=="PED::GET_PED_RELATIONSHIP_GROUP_HASH" then return a==owner and 11 or (a==guard and group or 99) end
     if n=="PED::SET_PED_RELATIONSHIP_GROUP_HASH" then assert(a==guard);group=b end
     if n=="PED::IS_PED_A_PLAYER" then return a==owner or a==alias end
     if n=="PED::IS_PED_IN_COMBAT" then
         return (a==guard and b==owner and aggro) or (inFight and (a==attacker or a==otherAttacker) and b==owner)
-            or (inFight and a==provoker and b==guard) or a==ally or a==alias
+            or (inFight and a==provoker and b==guard) or (teamThreat and a==attacker and b==squad) or a==ally or a==alias
     end
     if n=="PED::GET_CLOSEST_PED" then
         sample+=1
@@ -146,7 +147,9 @@ ai.dispatch(c,.1);assert(group==42 and home==42 and not damage and law==0,"nativ
 aggro=true;group=9
 local beforeClear=clears
 ai.tick(c,.6)
-assert(clears==beforeClear and group==42 and not joined and buddy and mode and pairBlock,"pause group following without dropping alliance")
+assert(clears==beforeClear+1 and not aggro and c.ai_status=="Restoring alliance","interrupt engine combat against customer")
+ai.tick(c,.3)
+assert(group==42 and not joined and buddy and mode and pairBlock,"pause group following without dropping alliance")
 assert(target==attacker and registered==attacker,"prioritize owner over guard")
 inFight=false;c.last_target=owner;target=nil;sample=0;candidates={owner,ally,alias}
 ai.tick(c,5)
@@ -253,7 +256,27 @@ local fourTeam={owner=owner,cast=cast,center=center,radius=40,scan_timer=0,
     members={patrolMember(squad),patrolMember(second),patrolMember(string.rep("j",16)),patrolMember(string.rep("k",16))}}
 backup.tick(fourTeam,.7)
 assert(fourTeam.team_fighting==2 and fourTeam.team_patrolling==2,"two responders, two patrol members")
+-- Recruited/friendly peds must be dropped even during an existing defense.
+fourTeam.is_friendly=function(p)return p==attacker end
+backup.tick(fourTeam,.02)
+for _,m in ipairs(fourTeam.members) do assert(not m.target,"new friendly target must be cleared immediately") end
 attitude=3
+-- Simultaneous owner and team evidence must survive independently.
+edge=true; ownerOutside=false; inFight=true; teamThreat=true; sample=0; candidates={attacker}
+local memoryZone={owner=owner,cast=cast,center=center,radius=40,scan_timer=0,
+    members={patrolMember(squad),patrolMember(second)}}
+backup.tick(memoryZone,.7)
+assert(memoryZone.protection.foes[attacker].rank==1,"owner threat has priority")
+inFight=false;teamThreat=true;sample=0
+backup.tick(memoryZone,.2)
+assert(memoryZone.protection.foes[attacker].rank==1,"team evidence must not downgrade remembered owner threat")
+ownerOutside=true;teamThreat=false
+backup.tick(memoryZone,.02)
+assert(memoryZone.protection.foes[attacker].rank==2 and memoryZone.members[1].target==attacker,
+    "leaving zone must preserve team self-defense memory")
+backup.tick(memoryZone,4)
+assert(not memoryZone.protection.foes[attacker],"team evidence expires independently")
+edge=false;ownerOutside=false
 vise.native.call=call
 local m=mods.vcser_markers
 local team={members={{ped=guard},{ped=owner}}}

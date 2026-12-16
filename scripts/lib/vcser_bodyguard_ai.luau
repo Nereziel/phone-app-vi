@@ -783,17 +783,27 @@ function AI.tick(ctx,dt)
     if not alive(ctx.owner) then return "Customer unavailable" end
     maintain_alliance(ctx,dt)
     if ctx.hostileRelation or (ctx.allianceFailures or 0)>=2 then return "Bodyguard alliance lost" end
+    local loyalty=Protection.watchdog(ctx,ctx,dt)
+    if loyalty=="lost" then return "Bodyguard alliance lost" end
+    if loyalty=="paused" then
+        ctx.last_target=nil
+        ctx.command_time=999
+        ctx.ai_status="Restoring alliance"
+        return
+    end
     update_equipment(ctx,dt)
     ctx.command_time=ctx.command_time+dt
     ctx.scan_timer=ctx.scan_timer+dt
     local p,g=pos(ctx.owner),pos(ctx.ped)
     if not p or not g then return "Bodyguard unavailable" end
-    if ctx.last_target and (not alive(ctx.last_target) or not Protection.within(ctx,ctx.last_target)
+    if ctx.last_target and (not alive(ctx.last_target) or Protection.friendly(ctx,ctx.last_target) or not Protection.within(ctx,ctx.last_target)
         or (ctx.mode=="hold" and ctx.hold_point and distance(g,ctx.hold_point)>18)) then
         Protection.forget(ctx,ctx.last_target)
         NPC.clear_tasks(ctx.ped,false)
         ctx.last_target=nil
         ctx.command_time=999
+        -- A discarded target must not leave the escort detached from the party.
+        if ctx.mode~="hold" then ctx.allied=sync_group(ctx,true) end
     end
     if not Protection.poll(ctx,dt) then return end
     local elapsed=ctx.scan_timer
