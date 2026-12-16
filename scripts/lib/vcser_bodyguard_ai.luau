@@ -811,6 +811,30 @@ local function next_task(ctx,name,status,fn,interval)
     end
     return true
 end
+-- Only track progress while an escort movement task is active and needed.
+-- Measure movement of the guard, not distance to a moving customer. Restart
+-- a stalled task at most once per six seconds without teleporting the NPC.
+local function follow_owner(ctx,p,g,elapsed,name,status,fast,needsMovement)
+    local progress=ctx.move_progress
+    if not needsMovement then
+        ctx.move_progress=nil
+    elseif not progress or progress.name~=name or distance(g,progress.position)>=1 then
+        ctx.move_progress={name=name,position=g,stalled=0}
+    else
+        progress.stalled+=elapsed
+        if progress.stalled>=6 then
+            NPC.clear_tasks(ctx.ped,false)
+            ctx.command_time=999
+            ctx.move_progress={name=name,position=g,stalled=0}
+            vise.log("Vice Services bodyguard: recovering stalled "..name)
+            status="Recovering route to you"
+        end
+    end
+    return next_task(ctx,name,status,function()
+        return follow(ctx.ped,ctx.owner,fast)
+    end,fast and 6 or 8)
+end
+
 function AI.set_mode(ctx,mode)
     if mode~="follow" and mode~="hold" then return end
     if ctx.mode==mode or not alive(ctx.ped) then return end
@@ -820,6 +844,7 @@ function AI.set_mode(ctx,mode)
     ctx.protection=nil
     ctx.lost_time=0
     ctx.regrouping=false
+    ctx.move_progress=nil
     if mode=="hold" then
         leave_party(ctx)
         ctx.hold_point=not vehicle_of(ctx.ped) and pos(ctx.ped) or nil
@@ -842,6 +867,7 @@ function AI.tick(ctx,dt)
     if loyalty=="paused" then
         ctx.board_attempt=nil
         ctx.board_probe=nil
+        ctx.move_progress=nil
         ctx.last_target=nil
         ctx.command_time=999
         ctx.ai_status="Restoring alliance"
@@ -876,6 +902,7 @@ function AI.tick(ctx,dt)
     -- Never eject an NPC from a moving vehicle or take an occupied driver seat.
     if gv then
         ctx.board_attempt=nil
+        ctx.move_progress=nil
         if gv==v and ctx.mode~="hold" then
             ctx.ai="passenger"; ctx.ai_status="Riding with you"
             return
@@ -891,17 +918,23 @@ function AI.tick(ctx,dt)
     -- Prioritize getting back to the customer over chasing a distant enemy.
     -- Hysteresis prevents alternating between follow and combat at the edge.
     if ctx.mode=="follow" then
+        local ownerInterior,guardInterior=Location.of(ctx.owner),Location.of(ctx.ped)
+        local separated=ownerInterior~=nil and guardInterior~=nil and
+            (ownerInterior~=guardInterior or (ownerInterior~=0 and math.abs(p.z-g.z)>3))
         ctx.regrouping=d>35 or (ctx.regrouping and d>18)
-        if ctx.regrouping then
+        if separated or ctx.regrouping then
             cancel_board(ctx)
             if ctx.last_target then
+                Protection.forget(ctx,ctx.last_target)
                 NPC.clear_tasks(ctx.ped,false)
                 ctx.last_target=nil
                 ctx.command_time=999
+                ctx.allied=sync_group(ctx,true)
             end
-            next_task(ctx,"regroup","Regrouping with you",function()
-                return follow(ctx.ped,ctx.owner,true)
-            end,3)
+            -- Do not chase a customer threat across interiors or floors.
+            local name=separated and "rejoin_interior" or "regroup"
+            local status=separated and "Rejoining your location" or "Regrouping with you"
+            follow_owner(ctx,p,g,elapsed,name,status,true,true)
             return
         end
     end
@@ -931,6 +964,7 @@ function AI.tick(ctx,dt)
         if ctx.mode~="hold" then ctx.allied=sync_group(ctx,true) end
     end
     if t and h<0.25 then
+        ctx.move_progress=nil
         cancel_board(ctx)
         ctx.last_target=t
         next_task(ctx,"retreat","Injured; retreating",function()
@@ -944,6 +978,7 @@ function AI.tick(ctx,dt)
         return
     end
     if t then
+        ctx.move_progress=nil
         cancel_board(ctx)
         local changed=t~=ctx.last_target
         ctx.last_target=t
@@ -975,6 +1010,7 @@ function AI.tick(ctx,dt)
             end,4)
         end
     elseif v and d<15 and (speed(v) or math.huge)<1 then
+        ctx.move_progress=nil
         local result=board_passenger(ctx,v,elapsed)
         if result=="boarding" then
             ctx.ai="board"; ctx.ai_status="Boarding your vehicle"
@@ -986,9 +1022,8 @@ function AI.tick(ctx,dt)
     else
         cancel_board(ctx)
         local fast=d>5 or (ctx.ai=="catch_up" and d>3)
-        next_task(ctx,fast and "catch_up" or "follow",fast and "Catching up" or "Following you",function()
-            return follow(ctx.ped,ctx.owner,fast)
-        end,fast and 3 or 8)
+        follow_owner(ctx,p,g,elapsed,fast and "catch_up" or "follow",
+            fast and "Catching up" or "Following you",fast,d>6)
     end
 end
 

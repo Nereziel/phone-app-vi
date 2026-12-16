@@ -78,7 +78,7 @@ Each order randomly starts from a curated roster of eight private-security and s
 
 ## Protection behavior and reliability
 
-- An escort more than 35 m from the customer prioritizes regrouping until it is within 18 m. Boarding uses the vehicle’s reported passenger capacity instead of probing unsupported seat indices.
+- An escort more than 35 m from the customer prioritizes regrouping until it is within 18 m. Known different interiors or a vertical separation of over 3 m in the same interior also prioritize rejoining instead of combat. During catch-up, a stationary escort gets a fresh follow task after six seconds without a metre of movement. The check is suspended during combat and vehicle boarding; the NPC is never teleported. Boarding uses the vehicle’s reported passenger capacity instead of probing unsupported seat indices.
 - **Wait here** records the guard's current post (or the position where the guard can safely leave a vehicle). The guard defends locally and returns to the post after combat; leaving the area does not automatically end a held order. **Follow me** clears the post and resumes escort.
 - Armed bodyguard orders wait for confirmed weapon ownership before activation and bank debit. Failed equipment or alliance checks terminate the order without initiating a charge. An already boarded guard can activate even if the customer's vehicle starts moving.
 - NPC spawn points are checked against nearby pedestrians, outdoor/interior status and navigable coordinates. Backup probes multiple rings and alternate spawn positions, and retries occupied positions before failing.

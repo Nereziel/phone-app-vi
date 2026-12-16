@@ -174,7 +174,26 @@ guardX=nil;customerX=nil
 ai.set_mode(c,"follow");assert(joined and buddy and mode and adds==2 and not c.hold_point)
 customerX=150;sample=0;ai.tick(c,.6);assert(c.ai=="regroup","regroup instead of chasing")
 customerX=105;sample=0;ai.tick(c,.6);assert(not c.regrouping,"regroup hysteresis")
-customerX=nil
+-- Progress must reflect the guard's actual motion, not the owner's.
+customerX=112;guardX=100;sample=0;candidates={}
+ai.tick(c,.6)
+local beforeRecovery=clears
+ai.tick(c,3.1)
+assert(clears==beforeRecovery,"do not reset a follow task prematurely")
+ai.tick(c,3.1)
+assert(clears==beforeRecovery+1 and c.ai=="catch_up","recover a stationary escort")
+guardX=102
+ai.tick(c,3.1);guardX=104;ai.tick(c,3.1)
+assert(clears==beforeRecovery+1,"moving escort must not be reset")
+-- Different interiors take priority over an otherwise valid customer threat.
+guardX=100;customerX=105;interior=12;guardInterior=13
+inFight=true;candidates={attacker};sample=0;target=nil
+ai.tick(c,.6)
+assert(c.ai=="rejoin_interior" and not target,"rejoin interior before combat")
+interior=0;guardInterior=nil;inFight=false;candidates={};sample=0
+ai.tick(c,.6)
+assert(c.ai~="rejoin_interior","resume normal follow after matching interiors")
+guardX=nil;customerX=nil
 local savedParty=party
 party=nil;joined=false;home=8;group=7;sample=0
 ai.tick(c,2.1);assert(group==42 and home==42 and not joined and not damage)
