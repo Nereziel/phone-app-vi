@@ -1,0 +1,163 @@
+name: Release Vice Services
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/**'
+      - 'tests/**'
+      - 'install.cmd'
+      - '.github/workflows/release.yml'
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: 'Version increment (auto = conventional commits, otherwise patch)'
+        type: choice
+        options: [auto, patch, minor, major]
+        default: auto
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vice-services-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BUMP: ${{ inputs.bump || 'auto' }}
+      KEEP_RELEASES: '3'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Determine release version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          latest=$(git tag --list --sort=-version:refname | grep -E '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' | sed -n '1p' || true)
+          previous=""
+          publish=true
+
+          if [[ -z "$latest" ]]; then
+            tag=v0.9.0
+          elif ! git merge-base --is-ancestor "$latest" HEAD; then
+            echo "Latest version $latest is not an ancestor of this commit; skipping stale or divergent run."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "cleanup=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          elif [[ "$(git rev-parse "$latest^{commit}")" == "$(git rev-parse HEAD)" ]]; then
+            tag="$latest"
+            # An existing tag can be reused after a failed publication.
+            if gh release view "$tag" --json isDraft --jq '.isDraft' > "$RUNNER_TEMP/release-state"; then
+              if [[ "$(cat "$RUNNER_TEMP/release-state")" == false ]]; then
+                publish=false
+              else
+                echo "::error::Release $tag is a draft; resolve it manually."
+                exit 1
+              fi
+            else
+              previous=$(git tag --list --sort=-version:refname | grep -E '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' | sed -n '2p' || true)
+            fi
+          else
+            previous="$latest"
+            IFS=. read -r major minor patch <<< "${latest#v}"
+            bump="$BUMP"
+            if [[ "$bump" == auto ]]; then
+              messages=$(git log "$latest..HEAD" --format='%B')
+              if grep -Eq '^([[:alnum:]_-]+(\([^)]*\))?!:|BREAKING[ -]CHANGE:)' <<< "$messages"; then
+                bump=major
+              elif grep -Eq '^feat(\([^)]*\))?:' <<< "$messages"; then
+                bump=minor
+              else
+                bump=patch
+              fi
+            fi
+            case "$bump" in
+              major) major=$((major + 1)); minor=0; patch=0 ;;
+              minor) minor=$((minor + 1)); patch=0 ;;
+              patch) patch=$((patch + 1)) ;;
+              *) echo "::error::Unknown version increment: $bump"; exit 1 ;;
+            esac
+            tag="v$major.$minor.$patch"
+          fi
+
+          {
+            echo "tag=$tag"
+            echo "previous=$previous"
+            echo "publish=$publish"
+            echo "cleanup=true"
+          } >> "$GITHUB_OUTPUT"
+          echo "Release version: $tag (publish=$publish)"
+
+      - uses: actions/setup-node@v4
+        if: steps.version.outputs.publish == 'true'
+        with:
+          node-version: '22'
+
+      - name: Run offline tests
+        if: steps.version.outputs.publish == 'true'
+        run: |
+          npm install --no-save --package-lock=false --ignore-scripts luau-web@1.5.1
+          node tests/services.mjs
+
+      - name: Build installable ZIP
+        if: steps.version.outputs.publish == 'true'
+        id: package
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/package
+          cp -a scripts install.cmd README.md dist/package/
+          printf '%s\n' "$TAG" > dist/package/VERSION.txt
+          sed -i -E "1s/^-- Vice Services v[0-9.]+/-- Vice Services $TAG/" dist/package/scripts/vice_services.luau
+          grep -Fq -- "-- Vice Services $TAG | VISE Luau" dist/package/scripts/vice_services.luau
+          asset="Vice-Services-$TAG.zip"
+          (cd dist/package && zip -q -r "../$asset" scripts install.cmd README.md VERSION.txt)
+          (cd dist && sha256sum "$asset" > "$asset.sha256")
+          unzip -t "dist/$asset"
+          echo "asset=$asset" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub release
+        if: steps.version.outputs.publish == 'true'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          PREVIOUS: ${{ steps.version.outputs.previous }}
+          ASSET: ${{ steps.package.outputs.asset }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(--target "$GITHUB_SHA" --title "Vice Services $TAG" --generate-notes --latest)
+          if [[ -n "$PREVIOUS" ]]; then
+            args+=(--notes-start-tag "$PREVIOUS")
+          fi
+          gh release create "$TAG" "dist/$ASSET" "dist/$ASSET.sha256" "${args[@]}"
+
+      - name: Retain the newest three published releases
+        if: steps.version.outputs.cleanup == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Keep tags permanently: version history and changelog comparisons
+          # must survive release deletion. Unpublished drafts are untouched.
+          old=$(gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100" |
+            jq -r --argjson keep "$KEEP_RELEASES" '[.[][] | select(.draft == false)] | sort_by(.published_at, .id) | reverse | .[$keep:] | .[] | [.id, .tag_name] | @tsv')
+          if [[ -n "$old" ]]; then
+            while IFS=$'\t' read -r id tag; do
+              echo "Deleting old release $tag (keeping its Git tag)"
+              gh api --method DELETE "repos/$GH_REPO/releases/$id"
+            done <<< "$old"
+          fi
