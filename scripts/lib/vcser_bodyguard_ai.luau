@@ -802,6 +802,8 @@ function AI.tick(ctx,dt)
         NPC.clear_tasks(ctx.ped,false)
         ctx.last_target=nil
         ctx.command_time=999
+        -- A discarded target must not leave the escort detached from the party.
+        if ctx.mode~="hold" then ctx.allied=sync_group(ctx,true) end
     end
     if not Protection.poll(ctx,dt) then return end
     local elapsed=ctx.scan_timer
