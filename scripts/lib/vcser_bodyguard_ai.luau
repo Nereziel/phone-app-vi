@@ -289,6 +289,7 @@ local function free_passenger_seat(v,previous)
 end
 
 local function cancel_board(ctx)
+    ctx.board_probe=nil
     if ctx.board_attempt then
         ctx.board_attempt=nil
         if not vehicle_of(ctx.ped) then NPC.clear_tasks(ctx.ped,false) end
@@ -302,16 +303,30 @@ local function board_passenger(ctx,v,dt)
     local previous
     if a then
         a.elapsed+=dt
-        local occupant=read("VEHICLE::GET_PED_IN_VEHICLE_SEAT","h,i32->h",a.vehicle,a.seat)
-        local taken=valid(occupant) and occupant~=ctx.ped and exists(occupant)
-        if a.vehicle==v and not taken and a.elapsed<6 then return "boarding" end
-        if a.vehicle==v then previous=a.seat end
+        if a.vehicle==v and exists(v) then
+            local occupant=read("VEHICLE::GET_PED_IN_VEHICLE_SEAT","h,i32->h",v,a.seat)
+            local taken=valid(occupant) and occupant~=ctx.ped and exists(occupant)
+            if not taken and a.elapsed<6 then return "boarding" end
+            previous=a.seat
+        end
         cancel_board(ctx)
     end
+    local probe=ctx.board_probe
+    if probe and probe.vehicle==v then
+        probe.remaining-=dt
+        if probe.remaining>0 then return probe.result end
+    end
     local seat=free_passenger_seat(v,previous)
-    if seat==nil then return "full" end
+    if seat==nil then
+        ctx.board_probe={vehicle=v,remaining=1,result="full"}
+        return "full"
+    end
     if not call("TASK::TASK_ENTER_VEHICLE","h,h,i32,i32,f32,i32->",
-        ctx.ped,v,5000,seat,1.0,0) then return "retry" end
+        ctx.ped,v,5000,seat,1.0,0) then
+        ctx.board_probe={vehicle=v,remaining=1,result="retry"}
+        return "retry"
+    end
+    ctx.board_probe=nil
     ctx.board_attempt={vehicle=v,seat=seat,elapsed=0}
     return "boarding"
 end
@@ -746,6 +761,7 @@ function AI.dispatch(ctx,dt)
             return true
         end
         if d<=5 and Location.together(ctx.owner,ctx.ped,p,pos(ctx.ped)) and not gv and not v then
+            cancel_board(ctx)
             if ctx.command_time>=3 or not ctx.last_goal then
                 if not follow(ctx.ped,ctx.owner,false) then return false,"Follow task unavailable" end
                 ctx.command_time=0; ctx.last_goal=p
@@ -825,6 +841,7 @@ function AI.tick(ctx,dt)
     if loyalty=="lost" then return "Bodyguard alliance lost" end
     if loyalty=="paused" then
         ctx.board_attempt=nil
+        ctx.board_probe=nil
         ctx.last_target=nil
         ctx.command_time=999
         ctx.ai_status="Restoring alliance"
