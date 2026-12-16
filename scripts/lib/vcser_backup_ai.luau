@@ -111,7 +111,8 @@ end
 function Backup.begin(ctx,config)
     ctx.radius=tonumber(ctx.transport and string.match(ctx.transport,"^%d+")) or 60
     ctx.radius=math.clamp(ctx.radius,40,90)
-    ctx.team_size=4
+    Protection.configure(ctx,config,true)
+    ctx.team_size=ctx.ai_settings.team_size
     ctx.team_alive=0
     ctx.team_ready=0
     ctx.center=pos(ctx.owner)
@@ -130,8 +131,6 @@ function Backup.begin(ctx,config)
     ctx.models=select_models()
     if #ctx.models==0 then ctx.failure="No backup models available"; return end
     ctx.armed=config.armed~=false
-    ctx.proactive=config.proactive_defense~=false
-    ctx.defend_wanted_police=config.defend_wanted_police~=false
     marker(ctx)
 end
 
@@ -192,7 +191,7 @@ function Backup.dispatch(ctx,dt)
         if not ctx.pending then return false,"Backup cancelled" end
         return false
     end
-    if ctx.elapsed>85 then return false,"Backup arrival timed out" end
+    if ctx.elapsed>math.max(85,ctx.team_size*20) then return false,"Backup arrival timed out" end
     if ctx.spawn_result then
         local result=ctx.spawn_result; ctx.spawn_result=nil
         if not setup_member(ctx,result) then return false,"Backup member unavailable" end
@@ -259,7 +258,7 @@ local function patrol(ctx,m,p,dt)
         else
             m.stuck_time=(m.stuck_time or 0)+dt
         end
-        if m.stuck_time>=6 then
+        if m.stuck_time>=Protection.setting(ctx,"stuck_timeout",6) then
             stop_task(m)
             m.goal=nil; m.goal_age=0; m.stuck_time=0; m.progress_pos=nil
         end
@@ -335,7 +334,7 @@ function Backup.tick(ctx,dt)
     local assignments={}
     local fighting,returning,injuredCount=0,0,0
     -- Allocate the nearest eligible responders first. At most two members
-    -- respond to one target so the remainder keep covering their sectors.
+    -- respond to one target by default so the remainder keep covering their sectors.
     local ranked={}
     for _,m in ipairs(ctx.members) do
         if alive(m.ped) and not m.loyalty_paused then
@@ -358,11 +357,11 @@ function Backup.tick(ctx,dt)
             local target
             local hp=read("ENTITY::GET_ENTITY_HEALTH","h->i32",m.ped)
             local maxHp=read("ENTITY::GET_ENTITY_MAX_HEALTH","h,b->i32",m.ped,false)
-            local injured=type(hp)=="number" and type(maxHp)=="number" and maxHp>0 and hp/maxHp<0.25
+            local injured=type(hp)=="number" and type(maxHp)=="number" and maxHp>0 and hp/maxHp<Protection.setting(ctx,"retreat_health",0.25)
             if not injured and inside(ctx,p,5) and Location.of(m.ped)==0 then
                 local available={}
                 for _,e in ipairs(enemies) do
-                    if (assignments[e.ped] or 0)<2 then table.insert(available,e) end
+                    if (assignments[e.ped] or 0)<Protection.setting(ctx,"responders",2) then table.insert(available,e) end
                 end
                 target=Protection.pick(available,p,m.target,assignments)
             end
