@@ -455,11 +455,16 @@ function Backup.cancel(ctx)
     ctx.ai_status="Cancelling backup"
 end
 function Backup.stop(ctx)
-    if ctx.blip then Nav.remove_blip(ctx.blip); ctx.blip=nil end
+    if ctx.blip then
+        local id=ctx.blip
+        ctx.blip=nil
+        local ok,err=pcall(Nav.remove_blip,id)
+        if not ok then vise.log("Vice Backup radius cleanup: "..tostring(err)) end
+    end
     if ctx.cast then
         for _,ped in ipairs(ctx.cast:peds()) do
-            if alive(ped) then
-                NPC.clear_tasks(ped,false)
+            if ped~=ctx.owner and exists(ped) then
+                if alive(ped) then pcall(NPC.clear_tasks,ped,false) end
                 call("PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS","h,b->",ped,false)
                 local link=ctx.alliances and ctx.alliances[ped]
                 if link then Protection.restore(link) end
@@ -467,5 +472,6 @@ function Backup.stop(ctx)
         end
         ctx.cast:cleanup("release")
     end
+    ctx.spawn_result=nil
 end
 return Backup

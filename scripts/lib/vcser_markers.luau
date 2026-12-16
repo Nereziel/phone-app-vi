@@ -8,8 +8,12 @@ local medic = {color=0x41DD2EAF, scale=0.9}
 local team = {color=0x41DD2EAF, scale=0.78} -- COLOR_WHITE
 
 function Markers.clear(ctx)
-    for _,id in pairs(ctx.markers or {}) do Nav.remove_blip(id) end
-    ctx.markers = nil
+    local ids=ctx.markers or {}
+    ctx.markers=nil
+    for _,id in pairs(ids) do
+        local ok,err=pcall(Nav.remove_blip,id)
+        if not ok then vise.log("Vice Services marker removal: "..tostring(err)) end
+    end
 end
 
 function Markers.sync(ctx, dt, alive, exists)

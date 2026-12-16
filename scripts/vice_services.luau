@@ -136,6 +136,9 @@ table.insert(services, {
 
 -- One live order per service.
 local orders = {}
+-- Retired orders cannot bill or run service AI. Keep their director alive
+-- briefly so an already queued NPC can be identified and released safely.
+local retiring = {}
 local focus_id = nil
 local balance = nil
 local status = "Ready"
@@ -162,29 +165,76 @@ local function notice(message)
     vise.log("Vice Services: " .. message)
 end
 
-local function finish(ctx, message)
+local function stop_order(ctx)
+    local ok, err = pcall(ctx.service.stop, ctx)
+    if not ok then
+        vise.log("Vice Services cleanup: " .. tostring(err))
+        -- A failing service cleanup must not prevent director release.
+        if ctx.cast then
+            local released,why=pcall(function() ctx.cast:cleanup("release") end)
+            if not released then vise.log("Vice Services fallback release: "..tostring(why)) end
+        end
+    end
+end
+
+local function pending_spawns(ctx)
+    if not ctx.cast or type(ctx.cast.pending_count)~="function" then return 0 end
+    local ok,n=pcall(function() return ctx.cast:pending_count() end)
+    return ok and type(n)=="number" and n or 0
+end
+
+local function finish(ctx, message, immediate)
     if not ctx or orders[ctx.service.id] ~= ctx then return end
     orders[ctx.service.id] = nil
+    ctx.cancelled=true
     local clean, markerErr=pcall(Markers.clear,ctx)
     if not clean then vise.log("Vice Services marker cleanup: "..tostring(markerErr)) end
-    local ok, err = pcall(ctx.service.stop, ctx)
-    if not ok then vise.log("Vice Services cleanup: " .. tostring(err)) end
+    if not immediate and pending_spawns(ctx)>0 then
+        ctx.retireTime=0
+        table.insert(retiring,ctx)
+        vise.log("Vice Services: draining retired "..ctx.service.id.." spawn")
+    else
+        stop_order(ctx)
+    end
     if focus_id == ctx.service.id then page = "home"; focus_id = nil end
     notice(message)
 end
 
+local function drain_retired(dt, immediate)
+    for i=#retiring,1,-1 do
+        local ctx=retiring[i]
+        ctx.retireTime+=dt
+        local ok=true
+        if not immediate and ctx.retireTime<32 and pending_spawns(ctx)>0 then
+            ok=pcall(function() ctx.cast:tick(dt) end)
+        end
+        if immediate or not ok or ctx.retireTime>=32 or pending_spawns(ctx)==0 then
+            stop_order(ctx)
+            table.remove(retiring,i)
+        end
+    end
+end
+
+local function owns_ped(ctx,ped)
+    if ctx.ped==ped or (ctx.spawn_result and ctx.spawn_result.ped==ped) then return true end
+    for _,member in ipairs(ctx.members or {}) do
+        if member.ped==ped then return true end
+    end
+    return false
+end
 local function is_friendly(ped)
     for _,ctx in pairs(orders) do
-        if ctx.ped == ped then return true end
-        for _,m in ipairs(ctx.members or {}) do
-            if m.ped == ped then return true end
-        end
+        if owns_ped(ctx,ped) then return true end
+    end
+    for _,ctx in ipairs(retiring) do
+        if owns_ped(ctx,ped) then return true end
     end
     return false
 end
 
 local function request(service, term, gear, option)
     if orders[service.id] then notice("Service already ordered"); return end
+    if #retiring>0 then notice("Previous dispatch is still cleaning up"); return end
     -- Keep native spawn queues and before/after snapshots from overlapping.
     for _,other in pairs(orders) do
         if other.state=="dispatch" then notice("Wait for the current dispatch"); return end
@@ -494,6 +544,7 @@ vise.on_tick(function(dt)
     PhoneInput.capture(app.visible and app.installed, phone_open, CONFIG.phone_input)
 
     if vise.native.available() then
+        drain_retired(dt,false)
         if pending_action then
             local cmd = pending_action; pending_action = nil
             local ctx = cmd.id and orders[cmd.id] or nil
@@ -566,8 +617,9 @@ vise.on_unload(function()
     close_display()
     if vise.native.available() then
         for _,service in ipairs(services) do
-            finish(orders[service.id],"Service unloaded")
+            finish(orders[service.id],"Service unloaded",true)
         end
+        drain_retired(0,true)
     end
     if tile_id and phone_available() then vise.gameui.phone.app_remove(tile_id) end
 end)

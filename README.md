@@ -171,3 +171,8 @@ Zero ambient distances disable those proactive rules, never confirmed attacks. `
 
 
 AI task reporting: Backup counts accepted defense, patrol, return, retreat, alliance recovery and waiting tasks separately, including changes between threat scans. `CONFIG.show_ai_details = true` adds per-member task status and threat evidence in the phone; `*` marks remembered evidence. These are script task states, not proof of actual engine execution. Target selection uses strict threat tiers before assignment load and distance, with a 12 m equivalent-target retention preference.
+
+
+### Order retirement and cleanup
+
+An order whose player disappears or changes while its NPC director still has pending work is removed from active services immediately. It cannot bill or run service AI again. The director alone is ticked for up to 32 seconds to resolve queued NPC creation; new dispatches are blocked until retirement finishes. Confirmed late NPCs are released rather than deleted, and their event blocking is reset. This relies on the upstream director's `pending_count` API; it cannot guarantee recovery of native creations that appear after a timeout, unidentifiable queued vehicles, or entities created after script unload. Marker removals are isolated, and medical cleanup disables the siren and requests braking for a confirmed driver. Cleanup does not forcibly eject passengers from moving vehicles.

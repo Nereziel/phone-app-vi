@@ -719,6 +719,8 @@ local owner=string.rep("p",16)
 local funds=10000
 local debits={}
 local tick,phone,ctxGuard,ctxBackup
+local playerDead=false
+local stoppedOrders=0
 local opening=true
 local ready=false
 local fail=false
@@ -728,7 +730,7 @@ local vise={
         call=function(n,s,a,b)
             if n=="PLAYER::PLAYER_PED_ID" then return owner end
             if n=="ENTITY::DOES_ENTITY_EXIST" then return true end
-            if n=="PED::IS_PED_DEAD_OR_DYING" then return false end
+            if n=="PED::IS_PED_DEAD_OR_DYING" then return playerDead and a==owner end
             if n=="VISE::_ADD_CASH" then
                 assert(a==0x545AA73A,"bank only")
                 if b~=0 then table.insert(debits,b); funds+=b end
@@ -763,7 +765,9 @@ local function dispatch(c)
     if fail then return false,"Requested equipment unavailable" end
     return ready
 end
-modules.vcser_bodyguard_ai={begin=function(c)ctxGuard=c;c.mode="follow" end,dispatch=dispatch,tick=noOp,stop=noOp,cancel=function(c)c.cancelled=true end,set_mode=noOp}
+modules.vcser_bodyguard_ai={begin=function(c)ctxGuard=c;c.mode="follow" end,dispatch=dispatch,tick=noOp,
+    stop=function(c)stoppedOrders+=1;if c.cast then c.cast:cleanup("release") end end,
+    cancel=function(c)c.cancelled=true end,set_mode=noOp}
 modules.vcser_backup_ai={radii={"40 m","60 m","90 m"},begin=function(c)ctxBackup=c end,dispatch=dispatch,tick=noOp,stop=noOp,cancel=noOp,relocate=noOp}
 modules.vcser_chauffeur={styles={"Normal","Fast"},begin=noOp,dispatch=dispatch,tick=noOp,stop=noOp,cancel=noOp,command=noOp}
 modules.vcser_medical={begin=noOp,dispatch=dispatch,tick=noOp,stop=noOp,cancel=noOp}
@@ -814,6 +818,26 @@ assert(ctxBackup.price==7500 and ctxBackup.remaining==1800 and ctxBackup.transpo
 ready=true;frame();frame()
 assert(#debits==2 and debits[2]==-7500 and funds==1200 and ctxBackup.paid_amount==7500)
 assert(ctxGuard.state=="active" and ctxBackup.state=="active")
-return "Phone checkout and bank checks OK"
+-- Death ends paid orders. An unresolved asynchronous NPC must be drained
+-- without ever running the retired dispatch or issuing a new bank debit.
+playerDead=true;frame();playerDead=false;frame()
+funds=10000;ready=false
+select("Bodyguard");select("Pay by bank")
+local retired=ctxGuard
+local left=8
+local released=0
+retired.cast={pending_count=function()return left>0 and 1 or 0 end,
+    tick=function()left-=1;if left==0 then retired.spawn_result={ped=string.rep("l",16)} end end,
+    cleanup=function()released+=1 end}
+local beforeStop=stoppedOrders
+playerDead=true;frame()
+assert(retired.cancelled and released==0 and stoppedOrders==beforeStop,"retire pending NPC instead of dropping director")
+playerDead=false;frame()
+select("Bodyguard");select("Pay by bank")
+assert(ctxGuard==retired and #debits==2,"no overlapping dispatch during retirement")
+ready=true
+for i=1,10 do frame() end
+assert(released==1 and stoppedOrders==beforeStop+1 and #debits==2,"late spawn drained and released without payment")
+return "Phone checkout, bank checks and retired spawn cleanup OK"
 `,"checkout",true)
 console.log(await checkout())
