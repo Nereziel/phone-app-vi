@@ -183,7 +183,8 @@ local function request(service, term, gear, option)
     local ctx = { service = service, owner = owner, state = "dispatch", remaining = quote.duration,
         price = quote.price, duration = quote.duration, gear = quote.gear,
         transport = quote.transport, is_friendly = is_friendly,
-        guard = function() return orders.bodyguard end }
+        guard = function() return orders.bodyguard end,
+        chauffeur = function() return orders.chauffeur end }
     orders[service.id] = ctx
     focus_id = service.id; page = "detail"
     notice("Dispatching " .. service.label)
