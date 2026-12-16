@@ -252,6 +252,14 @@ carSpeed=5
 ai.dispatch(occupied,.2)
 assert(not occupied.board_attempt and #entries==2,"cancel entry when car starts moving")
 riding=false;seatTaken=false;carSpeed=0
+-- A chauffeur handoff needs a seat for the owner, not just for the escort.
+local reserved={owner=owner,ped=guard,cast=cast,ai="walk",mode="follow",armed=false,
+    allied=true,group_timer=99,elapsed=0,phase_time=0,command_time=99,scan_timer=0,
+    chauffeur=function()return {car=testCar} end}
+riding=true; entries={}
+ai.dispatch(reserved,.5)
+assert(#entries==1 and entries[1]==1,"reserve first passenger seat for customer")
+riding=false;ai.dispatch(reserved,.2)
 local center={x=100,y=200,z=30}
 local function patrolMember(ped)
     return {ped=ped,post=center,goal=center,command=99,patrol_wait=0}
@@ -409,9 +417,21 @@ seats[0]=owner;assert(ch.dispatch(ride,.5))
 ch.command(ride,"drive");ch.tick(ride,.5);assert(drives==0,"wait for guard")
 seats[1]=guard;ch.tick(ride,1);assert(drives==1)
 waypoint=500;ch.tick(ride,1);assert(drives==2,"route update")
+-- A new guard joining an already running route must not be left behind.
+local oldEscort=escort
+escort=nil;ch.tick(ride,1)
+seats[1]=nil;escort={ped=guard,mode="follow",state="active"};speed=10
+ch.tick(ride,1)
+assert(not ride.route and ride.braking and drives==2,"halt for newly hired escort")
+speed=0;ch.tick(ride,1)
+ch.command(ride,"drive")
+for i=1,30 do ch.tick(ride,1) end
+assert(not ride.route and ride.ai_status=="Bodyguard boarding timed out","bounded waiting for escort")
+escort=oldEscort;seats[1]=guard
+ch.command(ride,"drive");ch.tick(ride,1);assert(drives==3,"resume after escort boards")
 speed=10;waypoint=nil;ch.tick(ride,1);assert(brakes>0)
 speed=0;ch.tick(ride,1)
-seats[0]=nil;ownerX=170;ch.command(ride,"pickup");ch.tick(ride,1);assert(drives==3,"pickup")
+seats[0]=nil;ownerX=170;ch.command(ride,"pickup");ch.tick(ride,1);assert(drives==4,"pickup")
 ownerX=100;ch.tick(ride,1);assert(not ride.route and ride.ai_status=="Arrived. Waiting")
 speed=10;ch.command(ride,"dismiss");ch.tick(ride,1);assert(leaves==0)
 speed=0;ch.tick(ride,1);assert(leaves==1)

@@ -57,8 +57,9 @@ local function passenger(c,ped)
     return false
 end
 local function escort(c)
-    local g=c.guard()
-    if g and not g.cancelled and not g.diagnostic and g.mode~="hold" then return g end
+    local g=c.guard and c.guard()
+    if g and not g.cancelled and not g.diagnostic and g.mode~="hold" and
+        (not g.ped or alive(g.ped)) then return g end
 end
 local function space(c)
     local g=escort(c)
@@ -159,6 +160,7 @@ local function brake(c)
 end
 local function halt(c,message)
     c.route,c.goal,c.distance=nil,nil,nil
+    c.guardWait=nil
     c.ai_status=message
     c.braking=true
     c.poll=0
@@ -187,6 +189,7 @@ function Driver.command(c,action)
         c.ai_status="Request pickup outside on foot"; return
     end
     c.route=action
+    c.guardWait=nil
     c.goal,c.braking,c.poll=nil,false,0
 end
 
@@ -210,7 +213,10 @@ function Driver.tick(c,dt)
     c.cast:tick(dt)
     if not exists(c.car) or not alive(c.ped) then return "Driver or car unavailable" end
     c.poll-=dt
+    c.pollElapsed=(c.pollElapsed or 0)+dt
     if c.poll>0 then return end
+    local elapsed=c.pollElapsed
+    c.pollElapsed=0
     c.poll=0.5
     if seat(c,-1)~=c.ped then return c.ending and "Chauffeur dismissed" or "Driver left car" end
     if c.braking then
@@ -221,9 +227,9 @@ function Driver.tick(c,dt)
     if c.ending then
         if not stopped(c) then brake(c); return end
         c.ai_status="Driver leaving"
-        c.exitTime=(c.exitTime or 0)+0.5
+        c.exitTime=(c.exitTime or 0)+elapsed
         if c.exitTime>15 then return "Driver exit timed out" end
-        c.exitDelay=(c.exitDelay or 0)-0.5
+        c.exitDelay=(c.exitDelay or 0)-elapsed
         if c.exitDelay<=0 then
             task("TASK_LEAVE_ANY_VEHICLE","h,i32,i32->",c.ped,0,0)
             c.exitDelay=3
@@ -234,13 +240,17 @@ function Driver.tick(c,dt)
     if c.route=="drive" then
         if not passenger(c,c.owner) then halt(c,"Enter as passenger"); return end
         local g=escort(c)
-        if g and not passenger(c,g.ped) and (not c.goal or c.guardAboard) then
-            if c.goal then halt(c,"Bodyguard left car"); return end
+        if g and not passenger(c,g.ped) then
+            -- A newly hired escort must not be ignored merely because a route
+            -- is already running. Stop before waiting for a passenger.
+            if c.goal or not stopped(c) then halt(c,"Bodyguard not aboard; stopped"); return end
             if not space(c) then halt(c,"No seat for guard"); return end
+            c.guardWait=(c.guardWait or 0)+elapsed
+            if c.guardWait>=30 then halt(c,"Bodyguard boarding timed out"); return end
             c.ai_status="Waiting for bodyguard"
             return
         end
-        c.guardAboard=g~=nil and passenger(c,g.ped)
+        c.guardWait=nil
     end
     local p=pos(c.car)
     local q=destination(c)
@@ -253,7 +263,7 @@ function Driver.tick(c,dt)
     c.ai_status=(c.route=="drive" and "Driving: " or "Pickup: ")..c.distance.." m"
     local changed=dist(c.goal,q)>8
     if changed then c.retries=0 end
-    if changed or dist(c.anchor,p)>4 then c.anchor=p; c.idle=0 else c.idle+=0.5 end
+    if changed or dist(c.anchor,p)>4 then c.anchor=p; c.idle=0 else c.idle+=elapsed end
     if not changed and c.idle<25 then return end
     if not changed then
         if c.retries>=2 then halt(c,"Route blocked"); return end

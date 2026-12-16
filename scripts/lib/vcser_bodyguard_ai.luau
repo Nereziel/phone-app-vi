@@ -276,7 +276,22 @@ end
 local function empty_driver(v)
     return exists(v) and read("VEHICLE::IS_VEHICLE_SEAT_FREE","h,i32->b",v,-1) == true
 end
-local function free_passenger_seat(v,previous)
+-- During a chauffeur handoff reserve one actually free passenger seat for
+-- the customer. This is a local choice, not a game-global seat lock.
+local function reserved_seat(ctx,v)
+    local ride=ctx.chauffeur and ctx.chauffeur()
+    if not ride or ride.cancelled or ride.ending or ride.car~=v then return nil end
+    local count=read("VEHICLE::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS","h->i32",v)
+    if type(count)~="number" or count<1 or count>16 or count%1~=0 then return nil end
+    for i=0,count-1 do
+        if read("VEHICLE::GET_PED_IN_VEHICLE_SEAT","h,i32->h",v,i)==ctx.owner then return nil end
+    end
+    for i=0,count-1 do
+        if read("VEHICLE::IS_VEHICLE_SEAT_FREE","h,i32->b",v,i)==true then return i end
+    end
+end
+
+local function free_passenger_seat(v,previous,reserved)
     if not exists(v) then return nil end
     local count=read("VEHICLE::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS","h->i32",v)
     if type(count)~="number" or count<1 or count>16 or count%1~=0 then return nil end
@@ -284,7 +299,7 @@ local function free_passenger_seat(v,previous)
     local start=type(previous)=="number" and (previous+1)%count or 0
     for i=0,count-1 do
         local seat=(start+i)%count
-        if read("VEHICLE::IS_VEHICLE_SEAT_FREE","h,i32->b",v,seat)==true then return seat end
+        if seat~=reserved and read("VEHICLE::IS_VEHICLE_SEAT_FREE","h,i32->b",v,seat)==true then return seat end
     end
 end
 
@@ -300,13 +315,14 @@ end
 -- can prevent the NPC from ever reaching the door. Never force a passenger in.
 local function board_passenger(ctx,v,dt)
     local a=ctx.board_attempt
+    local reserved=reserved_seat(ctx,v)
     local previous
     if a then
         a.elapsed+=dt
         if a.vehicle==v and exists(v) then
             local occupant=read("VEHICLE::GET_PED_IN_VEHICLE_SEAT","h,i32->h",v,a.seat)
             local taken=valid(occupant) and occupant~=ctx.ped and exists(occupant)
-            if not taken and a.elapsed<6 then return "boarding" end
+            if not taken and a.seat~=reserved and a.elapsed<6 then return "boarding" end
             previous=a.seat
         end
         cancel_board(ctx)
@@ -316,7 +332,7 @@ local function board_passenger(ctx,v,dt)
         probe.remaining-=dt
         if probe.remaining>0 then return probe.result end
     end
-    local seat=free_passenger_seat(v,previous)
+    local seat=free_passenger_seat(v,previous,reserved)
     if seat==nil then
         ctx.board_probe={vehicle=v,remaining=1,result="full"}
         return "full"
