@@ -309,6 +309,7 @@ ownerOutside=false;sample=0;backup.tick(zone,.16);assert(sent[second]==attacker,
 injuredMember=squad;sent={};sample=0;backup.tick(zone,.7)
 assert(not zone.members[1].target and zone.members[1].task=="retreat_wait","injured member withdraws")
 assert(zone.members[2].target==attacker,"other member maintains defense")
+assert(zone.team_injured==1 and zone.team_fighting==1 and zone.team_patrolling==0,"retreat is not patrol")
 injuredMember=nil
 attitude=5;edge=false;sample=0;candidates={attacker};sent={}
 local fourTeam={owner=owner,cast=cast,center=center,radius=40,scan_timer=0,
@@ -319,12 +320,22 @@ assert(fourTeam.team_fighting==2 and fourTeam.team_patrolling==2,"two responders
 fourTeam.is_friendly=function(p)return p==attacker end
 backup.tick(fourTeam,.02)
 for _,m in ipairs(fourTeam.members) do assert(not m.target,"new friendly target must be cleared immediately") end
+assert(fourTeam.team_fighting==0,"immediate counters after friendly target cancellation")
+assert(fourTeam.team_patrolling+fourTeam.team_waiting==fourTeam.team_alive,"all living members accounted for")
 attitude=3
 local limited={owner=owner,cast=cast,center=center,radius=40,scan_timer=0,
     members={patrolMember(squad),patrolMember(second)}}
 mods.vcser_protection.configure(limited,{backup_team_size=2,backup_responders_per_target=1},true)
 attitude=5;sample=0;backup.tick(limited,.7)
 assert(limited.team_fighting==1,"configured responder limit")
+local oldCombat=mods.npc_director.set_combat_target
+mods.npc_director.set_combat_target=function()return false end
+local failedTeam={owner=owner,cast=cast,center=center,radius=40,scan_timer=0,
+    members={patrolMember(squad)}}
+sample=0;backup.tick(failedTeam,.7)
+assert(failedTeam.team_fighting==0 and failedTeam.team_waiting==1 and
+    failedTeam.members[1].status=="Task retry","failed defense is not reported as patrol or combat")
+mods.npc_director.set_combat_target=oldCombat
 attitude=3
 -- Simultaneous owner and team evidence must survive independently.
 edge=true; ownerOutside=false; inFight=true; teamThreat=true; sample=0; candidates={attacker}
@@ -345,6 +356,13 @@ edge=false;ownerOutside=false
 -- The same owner is sampled only once in a frame; each order retains its
 -- own damage history, and the next frame always observes fresh data.
 local protect=mods.vcser_protection
+local nearTarget={ped=attacker,rank=1,position={x=110,y=200,z=30}}
+local farTarget={ped=otherAttacker,rank=1,position={x=115,y=200,z=30}}
+assert(protect.pick({nearTarget,farTarget},center,otherAttacker)==otherAttacker,"retain equivalent target")
+farTarget.rank=2
+assert(protect.pick({nearTarget,farTarget},center,otherAttacker,{[attacker]=6})==attacker,"strict threat priority even with many responders")
+farTarget.rank=1;nearTarget.stale=true
+assert(protect.pick({nearTarget,farTarget},center,attacker)==otherAttacker,"fresh threat outweighs remembered threat")
 local settings={}
 protect.configure(settings,{bodyguard_regroup_distance=20,bodyguard_regroup_resume=99,
     bodyguard_lost_distance=1,bodyguard_defense_radius=100,backup_team_size=99,

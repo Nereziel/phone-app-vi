@@ -110,7 +110,7 @@ function Protection.drop_victim(ctx,victim)
         if foe.victim==victim then
             local rank,v,info=best_confirmed(ctx,confirmed,s.now,nil)
             if rank then
-                foe.rank,foe.victim,foe.expires=rank,v,info.expires
+                foe.rank,foe.victim,foe.expires,foe.reason=rank,v,info.expires,info.reason
             else
                 s.foes[h]=nil
             end
@@ -317,8 +317,8 @@ function Protection.scan(ctx)
                     vise.log("Vice protection: "..(ctx.center and "backup" or "guard").." "..reason.." against "..(victim==ctx.owner and "customer" or "team"))
                 end
                 local expires=proof and proof.expires or s.now+3
-                s.foes[h]={rank=best,expires=expires,victim=victim,confirmed=confirmed}
-                local stale=ctx.proactive and best<=2 and not fresh[victim]
+                local stale=best<=2 and not fresh[victim]
+                s.foes[h]={rank=best,expires=expires,victim=victim,confirmed=confirmed,reason=reason,stale=stale}
                 table.insert(result,{ped=h,rank=best,position=pos(h),stale=stale})
             else s.foes[h]=nil end
         else s.foes[h]=nil end
@@ -333,8 +333,13 @@ function Protection.pick(enemies,p,previous,assigned)
     local target,score=nil,math.huge
     for _,e in ipairs(enemies) do
         local count=assigned and assigned[e.ped] or 0
-        local cost=e.rank*1000+count*200+dist(p,e.position)-(previous==e.ped and 5 or 0)+(e.stale and 50 or 0)
-        if cost<score or (cost==score and target and e.ped<target.ped) then score=cost;target=e end
+        -- Priority is absolute: even a large team must not prefer ambient
+        -- hostility over confirmed attacks just because a target has responders.
+        local cost=count*200+dist(p,e.position)-(previous==e.ped and 12 or 0)+(e.stale and 50 or 0)
+        if not target or e.rank<target.rank or (e.rank==target.rank and
+            (cost<score or (cost==score and e.ped<target.ped))) then
+            score=cost;target=e
+        end
     end
     if target then return target.ped,target.rank end
 end
@@ -452,5 +457,5 @@ function Protection.restore(ctx)
         call("PED::SET_PED_RELATIONSHIP_GROUP_HASH","h,u32->",ctx.ped,ctx.original_group)
     end
 end
-vise.log("Vice protection v9 loaded")
+vise.log("Vice protection v10 loaded")
 return Protection
