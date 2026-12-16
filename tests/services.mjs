@@ -78,6 +78,9 @@ local ownerOutside,edge=false,false
 local guardX,customerX,returnX=nil,nil,nil
 local injuredMember,weaponReady=nil,false
 local teamThreat=false
+local testCar=string.rep("v",16)
+local riding,carSpeed,seatTaken,entries=false,0,false,{}
+local seatOccupant=string.rep("u",16)
 local hitFlag,melee,registered,outside=false,nil,nil,false
 local otherAttacker=string.rep("r",16)
 local second=string.rep("s",16)
@@ -92,6 +95,13 @@ vise.native.call=function(n,s,a,b,x,y,z,out1,out2,...)
         if a==owner and customerX then return customerX,200,30 end
     end
     if n=="TASK::TASK_GO_TO_COORD_ANY_MEANS" and a==guard then returnX=b end
+    if n=="PED::IS_PED_IN_ANY_VEHICLE" then return a==owner and riding end
+    if n=="PED::GET_VEHICLE_PED_IS_USING" and a==owner and riding then return testCar end
+    if n=="ENTITY::GET_ENTITY_SPEED" and a==testCar then return carSpeed end
+    if n=="VEHICLE::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS" and a==testCar then return 2 end
+    if n=="VEHICLE::IS_VEHICLE_SEAT_FREE" and a==testCar then return not (b==0 and seatTaken) end
+    if n=="VEHICLE::GET_PED_IN_VEHICLE_SEAT" and a==testCar then return b==0 and seatTaken and seatOccupant or nil end
+    if n=="TASK::TASK_ENTER_VEHICLE" and a==guard then table.insert(entries,y);return end
     if n=="WEAPON::GET_BEST_PED_WEAPON" then return weaponReady and 0x5875B5DC or 0 end
     if n=="WEAPON::IS_WEAPON_VALID" or n=="WEAPON::HAS_PED_GOT_WEAPON" then return weaponReady end
     if n=="ENTITY::GET_ENTITY_MAX_HEALTH" then return 100 end
@@ -201,6 +211,28 @@ weaponReady=false
 equipment.ai="walk";equipment.gear_pending=true;equipment.gear_elapsed=30;equipment.gear_poll=2
 ready,why=ai.dispatch(equipment,.5)
 assert(not ready and why=="Bodyguard weapon unavailable","failed weapon grant must not charge")
+-- A walking dispatch must not restart its entry task before the timeout.
+local boarding={owner=owner,ped=guard,cast=cast,ai="walk",mode="follow",armed=false,
+    allied=true,group_timer=99,elapsed=0,phase_time=0,command_time=99,scan_timer=0}
+riding=true; entries={}
+ai.dispatch(boarding,.5);assert(#entries==1 and entries[1]==0,"first passenger seat")
+ai.dispatch(boarding,2);ai.dispatch(boarding,2)
+assert(#entries==1,"do not interrupt entry before timeout")
+ai.dispatch(boarding,2.1)
+assert(#entries==2 and entries[2]==1,"retry alternate passenger seat")
+riding=false; ai.dispatch(boarding,.2);assert(not boarding.board_attempt,"cancel stale boarding")
+-- If another ped takes the reserved seat, try a free alternative immediately.
+local occupied={owner=owner,ped=guard,cast=cast,ai="walk",mode="follow",armed=false,
+    allied=true,group_timer=99,elapsed=0,phase_time=0,command_time=99,scan_timer=0}
+riding=true;seatTaken=false;entries={}
+ai.dispatch(occupied,.5)
+seatTaken=true
+ai.dispatch(occupied,.2)
+assert(#entries==2 and entries[1]==0 and entries[2]==1,"occupied seat must trigger alternate entry")
+carSpeed=5
+ai.dispatch(occupied,.2)
+assert(not occupied.board_attempt and #entries==2,"cancel entry when car starts moving")
+riding=false;seatTaken=false;carSpeed=0
 local center={x=100,y=200,z=30}
 local function patrolMember(ped)
     return {ped=ped,post=center,goal=center,command=99,patrol_wait=0}
@@ -277,6 +309,16 @@ assert(memoryZone.protection.foes[attacker].rank==2 and memoryZone.members[1].ta
 backup.tick(memoryZone,4)
 assert(not memoryZone.protection.foes[attacker],"team evidence expires independently")
 edge=false;ownerOutside=false
+-- Stalled patrol routes are replaced before their normal 16-second expiry.
+local stuck=patrolMember(squad)
+stuck.goal={x=115,y=200,z=30}
+local stuckZone={owner=owner,cast=cast,center=center,radius=40,scan_timer=0,
+    members={stuck}}
+local oldGoal=stuck.goal
+backup.tick(stuckZone,.7)
+backup.tick(stuckZone,3)
+backup.tick(stuckZone,3.2)
+assert(stuck.goal~=oldGoal,"replace blocked patrol leg")
 vise.native.call=call
 local m=mods.vcser_markers
 local team={members={{ped=guard},{ped=owner}}}

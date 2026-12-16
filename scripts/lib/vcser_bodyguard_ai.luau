@@ -276,13 +276,59 @@ end
 local function empty_driver(v)
     return exists(v) and read("VEHICLE::IS_VEHICLE_SEAT_FREE","h,i32->b",v,-1) == true
 end
-local function free_passenger_seat(v)
+local function free_passenger_seat(v,previous)
     if not exists(v) then return nil end
     local count=read("VEHICLE::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS","h->i32",v)
     if type(count)~="number" or count<1 or count>16 or count%1~=0 then return nil end
-    for seat=0,count-1 do
+    -- Rotate seats after a failed approach, still respecting vehicle capacity.
+    local start=type(previous)=="number" and (previous+1)%count or 0
+    for i=0,count-1 do
+        local seat=(start+i)%count
         if read("VEHICLE::IS_VEHICLE_SEAT_FREE","h,i32->b",v,seat)==true then return seat end
     end
+end
+
+local function cancel_board(ctx)
+    ctx.board_probe=nil
+    if ctx.board_attempt then
+        ctx.board_attempt=nil
+        if not vehicle_of(ctx.ped) then NPC.clear_tasks(ctx.ped,false) end
+    end
+end
+
+-- Keep an accepted five-second entry task alive. Reissuing every two seconds
+-- can prevent the NPC from ever reaching the door. Never force a passenger in.
+local function board_passenger(ctx,v,dt)
+    local a=ctx.board_attempt
+    local previous
+    if a then
+        a.elapsed+=dt
+        if a.vehicle==v and exists(v) then
+            local occupant=read("VEHICLE::GET_PED_IN_VEHICLE_SEAT","h,i32->h",v,a.seat)
+            local taken=valid(occupant) and occupant~=ctx.ped and exists(occupant)
+            if not taken and a.elapsed<6 then return "boarding" end
+            previous=a.seat
+        end
+        cancel_board(ctx)
+    end
+    local probe=ctx.board_probe
+    if probe and probe.vehicle==v then
+        probe.remaining-=dt
+        if probe.remaining>0 then return probe.result end
+    end
+    local seat=free_passenger_seat(v,previous)
+    if seat==nil then
+        ctx.board_probe={vehicle=v,remaining=1,result="full"}
+        return "full"
+    end
+    if not call("TASK::TASK_ENTER_VEHICLE","h,h,i32,i32,f32,i32->",
+        ctx.ped,v,5000,seat,1.0,0) then
+        ctx.board_probe={vehicle=v,remaining=1,result="retry"}
+        return "retry"
+    end
+    ctx.board_probe=nil
+    ctx.board_attempt={vehicle=v,seat=seat,elapsed=0}
+    return "boarding"
 end
 local function follow(ped,owner,fast)
     return call("TASK::TASK_FOLLOW_TO_OFFSET_OF_ENTITY",
@@ -637,6 +683,7 @@ function AI.dispatch(ctx,dt)
                 return false
             end
             NPC.clear_tasks(ctx.ped,false)
+            if read("PED::_IS_PED_A_COP","h->b",ctx.ped)==true then return false,"Police model rejected" end
             if type(vise.joaat)=="function" then
                 local cop=vise.joaat("COP")%4294967296
                 if group(ctx.ped)==cop or group(ctx.ped,true)==cop then return false,"Police model rejected" end
@@ -703,6 +750,7 @@ function AI.dispatch(ctx,dt)
         local v=vehicle_of(ctx.owner)
         local gv=vehicle_of(ctx.ped)
         if v and gv==v then
+            ctx.board_attempt=nil
             local ready,reason=equipment_ready(ctx)
             if not ready then return false,reason end
             if not ctx.allied then return false,"Bodyguard alliance unavailable" end
@@ -713,6 +761,7 @@ function AI.dispatch(ctx,dt)
             return true
         end
         if d<=5 and Location.together(ctx.owner,ctx.ped,p,pos(ctx.ped)) and not gv and not v then
+            cancel_board(ctx)
             if ctx.command_time>=3 or not ctx.last_goal then
                 if not follow(ctx.ped,ctx.owner,false) then return false,"Follow task unavailable" end
                 ctx.command_time=0; ctx.last_goal=p
@@ -727,17 +776,21 @@ function AI.dispatch(ctx,dt)
             return true
         end
         -- If the customer is in a stationary vehicle, try boarding a free seat.
-        if v and d<=10 and (speed(v) or math.huge)<1 then
-            if ctx.command_time>=2 then
+        if gv then
+            ctx.board_attempt=nil
+            if (speed(gv) or math.huge)<0.8 and ctx.command_time>=3 then
                 ctx.command_time=0
-                local seat=free_passenger_seat(v)
-                if seat~=nil then
-                    call("TASK::TASK_ENTER_VEHICLE","h,h,i32,i32,f32,i32->",
-                        ctx.ped,v,5000,seat,1.0,0)
-                end
+                call("TASK::TASK_LEAVE_ANY_VEHICLE","h,i32,i32->",ctx.ped,0,0)
             end
-        elseif ctx.command_time>=3 or not ctx.last_goal then
-            ctx.command_time=0; ctx.last_goal=p; follow(ctx.ped,ctx.owner,true)
+            ctx.ai_status="Waiting to exit vehicle"
+        elseif v and d<=10 and (speed(v) or math.huge)<1 then
+            local result=board_passenger(ctx,v,dt)
+            ctx.ai_status=result=="full" and "Waiting for passenger seat" or "Boarding your vehicle"
+        else
+            cancel_board(ctx)
+            if ctx.command_time>=3 or not ctx.last_goal then
+                ctx.command_time=0; ctx.last_goal=p; follow(ctx.ped,ctx.owner,true)
+            end
         end
         if ctx.phase_time>50 then return false,"Could not reach you" end
     end
@@ -762,6 +815,7 @@ function AI.set_mode(ctx,mode)
     if mode~="follow" and mode~="hold" then return end
     if ctx.mode==mode or not alive(ctx.ped) then return end
     ctx.mode=mode
+    cancel_board(ctx)
     ctx.last_target=nil
     ctx.protection=nil
     ctx.lost_time=0
@@ -786,6 +840,8 @@ function AI.tick(ctx,dt)
     local loyalty=Protection.watchdog(ctx,ctx,dt)
     if loyalty=="lost" then return "Bodyguard alliance lost" end
     if loyalty=="paused" then
+        ctx.board_attempt=nil
+        ctx.board_probe=nil
         ctx.last_target=nil
         ctx.command_time=999
         ctx.ai_status="Restoring alliance"
@@ -819,6 +875,7 @@ function AI.tick(ctx,dt)
     local gv=vehicle_of(ctx.ped)
     -- Never eject an NPC from a moving vehicle or take an occupied driver seat.
     if gv then
+        ctx.board_attempt=nil
         if gv==v and ctx.mode~="hold" then
             ctx.ai="passenger"; ctx.ai_status="Riding with you"
             return
@@ -836,6 +893,7 @@ function AI.tick(ctx,dt)
     if ctx.mode=="follow" then
         ctx.regrouping=d>35 or (ctx.regrouping and d>18)
         if ctx.regrouping then
+            cancel_board(ctx)
             if ctx.last_target then
                 NPC.clear_tasks(ctx.ped,false)
                 ctx.last_target=nil
@@ -873,6 +931,7 @@ function AI.tick(ctx,dt)
         if ctx.mode~="hold" then ctx.allied=sync_group(ctx,true) end
     end
     if t and h<0.25 then
+        cancel_board(ctx)
         ctx.last_target=t
         next_task(ctx,"retreat","Injured; retreating",function()
             if ctx.mode=="hold" and ctx.hold_point then
@@ -885,6 +944,7 @@ function AI.tick(ctx,dt)
         return
     end
     if t then
+        cancel_board(ctx)
         local changed=t~=ctx.last_target
         ctx.last_target=t
         if changed then
@@ -915,20 +975,16 @@ function AI.tick(ctx,dt)
             end,4)
         end
     elseif v and d<15 and (speed(v) or math.huge)<1 then
-        local seat=free_passenger_seat(v)
-        if seat~=nil then
-            if ctx.board_vehicle~=v then ctx.command_time=999 end
-            ctx.board_vehicle=v
-            next_task(ctx,"board","Boarding your vehicle",function()
-                return call("TASK::TASK_ENTER_VEHICLE","h,h,i32,i32,f32,i32->",
-                    ctx.ped,v,5000,seat,1.0,0)
-            end,6)
-        else
+        local result=board_passenger(ctx,v,elapsed)
+        if result=="boarding" then
+            ctx.ai="board"; ctx.ai_status="Boarding your vehicle"
+        elseif result=="full" then
             next_task(ctx,"hold","No free seat; waiting",function()
                 return call("TASK::TASK_STAND_STILL","h,i32->",ctx.ped,3000)
             end,2)
         end
     else
+        cancel_board(ctx)
         local fast=d>5 or (ctx.ai=="catch_up" and d>3)
         next_task(ctx,fast and "catch_up" or "follow",fast and "Catching up" or "Following you",function()
             return follow(ctx.ped,ctx.owner,fast)
