@@ -112,6 +112,29 @@ local function eligible(ctx,h)
     return within(ctx,h)
 end
 
+-- Share only raw, read-only observations within a single main script tick.
+-- Never share threat rankings, damage history, faction decisions or task state.
+-- The main loop supplies a fresh frame; standalone callers read independently.
+local function shared(ctx,kind,v,fn)
+    local frame=ctx.protection_frame
+    if not frame then return fn() end
+    frame[kind]=frame[kind] or {}
+    local cached=frame[kind][v]
+    if not cached then
+        cached=fn()
+        frame[kind][v]=cached
+    end
+    return cached
+end
+local function sample_raw(v)
+    if not live(v) then return {alive=false} end
+    local hp=read("ENTITY::GET_ENTITY_HEALTH","h->i32",v)
+    local flag=read("ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ANY_PED","h->b",v)==true
+    local melee=read("PED::GET_MELEE_TARGET_FOR_PED","h->h",v)
+    if not handle(melee) then melee=nil end
+    return {alive=true,hp=hp,flag=flag,melee=melee}
+end
+
 -- Poll short-lived signals faster than the area scan. Do not clear the game's
 -- damage flags: other scripts and simultaneous orders can need the same event.
 function Protection.poll(ctx,dt)
@@ -123,21 +146,23 @@ function Protection.poll(ctx,dt)
     s.now+=dt
     if s.now<s.nextCheck then return false end
     s.nextCheck=s.now+0.15
-    ctx.party=read("PED::GET_PED_GROUP_INDEX","h->h",ctx.owner)
+    ctx.party=shared(ctx,"party",ctx.owner,function()
+        return {value=read("PED::GET_PED_GROUP_INDEX","h->h",ctx.owner)}
+    end).value
     local urgent=false
     local function sample(v)
         local old=s.victims[v] or {}
-        if not live(v) then s.victims[v]=nil; return end
-        local hp=read("ENTITY::GET_ENTITY_HEALTH","h->i32",v)
-        local flag=read("ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ANY_PED","h->b",v)==true
-        local melee=read("PED::GET_MELEE_TARGET_FOR_PED","h->h",v)
-        if not handle(melee) then melee=nil end
+        local raw=shared(ctx,"samples",v,function() return sample_raw(v) end)
+        if not raw.alive then s.victims[v]=nil; return end
+        local hp,flag,melee=raw.hp,raw.flag,raw.melee
         local hurt=(type(hp)=="number" and type(old.hp)=="number" and hp<old.hp)
             or (flag and old.flag==false)
         local info={hp=hp,flag=flag,melee=melee,hurt=hurt}
         if hurt then
-            local src=read("ENTITY::_GET_ENTITY_MOST_RECENT_DAMAGER","h->h",v)
-            if handle(src) and read("ENTITY::IS_ENTITY_A_PED","h->b",src)==true then info.source=src end
+            info.source=shared(ctx,"sources",v,function()
+                local src=read("ENTITY::_GET_ENTITY_MOST_RECENT_DAMAGER","h->h",v)
+                return {value=handle(src) and read("ENTITY::IS_ENTITY_A_PED","h->b",src)==true and src or nil}
+            end).value
         end
         if hurt or (melee and melee~=old.melee) then urgent=true end
         s.victims[v]=info
@@ -145,7 +170,7 @@ function Protection.poll(ctx,dt)
     sample(ctx.owner)
     if ctx.ped then sample(ctx.ped) end
     for _,m in ipairs(ctx.members or {}) do
-        if live(m.ped) then sample(m.ped) else s.victims[m.ped]=nil end
+        sample(m.ped)
     end
     s.wide=urgent or s.now>=s.nextArea
     if s.wide then
@@ -175,7 +200,11 @@ function Protection.scan(ctx)
     -- asking only for the closest ped. Remote team posts still need local probes.
     local playerList,full
     if s.wide and victim_allowed(ctx,ctx.owner,ownerPos) then
-        playerList,full=Nearby.copy(ctx.owner,"ped")
+        local snapshot=shared(ctx,"nearby",ctx.owner,function()
+            local list,saturated=Nearby.copy(ctx.owner,"ped")
+            return {list=list,full=saturated}
+        end)
+        playerList,full=snapshot.list,snapshot.full
         s.playerListComplete=playerList~=nil and not full and #playerList>0
         if playerList then for _,h in ipairs(playerList) do add(h) end end
     elseif s.wide then
@@ -188,6 +217,7 @@ function Protection.scan(ctx)
             add(info.melee)
             add(info.source)
             local covered=s.playerListComplete and ownerPos and dist(p,ownerPos)<=25
+                and (victim==ctx.owner or Location.together(ctx.owner,victim,ownerPos,p))
             if (s.wide or victim==ctx.owner) and not covered then
                 probe(p,0,0)
                 for i=0,3 do
@@ -204,7 +234,9 @@ function Protection.scan(ctx)
             end
         end
     end
-    if s.wide then s.area=candidates
+    if s.wide then
+        -- Store only this area snapshot, not the subsequently added old foes.
+        s.area=table.clone(candidates)
     elseif s.area then for h in pairs(s.area) do add(h) end end
     for h in pairs(s.foes) do add(h) end
     local result={}
@@ -214,12 +246,13 @@ function Protection.scan(ctx)
         if eligible(ctx,h) then
             local confirmed=old and old.confirmed or {}
             local fresh={}
+            local melee=read("PED::GET_MELEE_TARGET_FOR_PED","h->h",h)
             for v,info in pairs(victims) do
                 local evidence
                 if info.source==h then evidence="damage"
                 elseif info.hurt and not info.source and read("ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY","h,h,b,b->b",v,h,true,false)==true then
                     evidence="damage pair"
-                elseif read("PED::GET_MELEE_TARGET_FOR_PED","h->h",h)==v then evidence="melee"
+                elseif melee==v then evidence="melee"
                 elseif read("PED::IS_PED_IN_COMBAT","h,h->b",h,v)==true then evidence="combat" end
                 if evidence then
                     confirmed[v]={expires=s.now+3,reason=evidence}
@@ -381,5 +414,5 @@ function Protection.restore(ctx)
         call("PED::SET_PED_RELATIONSHIP_GROUP_HASH","h,u32->",ctx.ped,ctx.original_group)
     end
 end
-vise.log("Vice protection v7 loaded")
+vise.log("Vice protection v8 loaded")
 return Protection

@@ -336,6 +336,33 @@ assert(memoryZone.protection.foes[attacker].rank==2 and memoryZone.members[1].ta
 backup.tick(memoryZone,4)
 assert(not memoryZone.protection.foes[attacker],"team evidence expires independently")
 edge=false;ownerOutside=false
+-- The same owner is sampled only once in a frame; each order retains its
+-- own damage history, and the next frame always observes fresh data.
+local protect=mods.vcser_protection
+local near=mods.vcser_nearby
+local oldCopy=near.copy
+local oldNative=vise.native.call
+local hpReads,nearReads=0,0
+near.copy=function()nearReads+=1;return {attacker},false end
+vise.native.call=function(n,s,a,...)
+    if n=="ENTITY::GET_ENTITY_HEALTH" and a==owner then hpReads+=1 end
+    return oldNative(n,s,a,...)
+end
+local sharedFrame={}
+local one={owner=owner,ped=guard,protection_frame=sharedFrame,proactive=true}
+local two={owner=owner,center=center,radius=40,members={patrolMember(squad)},protection_frame=sharedFrame,proactive=true}
+assert(protect.poll(one,.5) and protect.poll(two,.5))
+protect.scan(one);protect.scan(two)
+assert(hpReads==1 and nearReads==1,"one owner observation and nearby copy per frame")
+local nextFrame={}
+one.protection_frame=nextFrame;two.protection_frame=nextFrame
+hpNow-=5;source=attacker
+assert(protect.poll(one,.5) and protect.poll(two,.5))
+assert(one.protection.victims[owner].hurt and two.protection.victims[owner].hurt,"independent damage history")
+protect.scan(one);protect.scan(two)
+assert(hpReads==2 and nearReads==2,"no cross-frame cache")
+assert(one.protection.foes~=two.protection.foes,"no shared threat state")
+near.copy=oldCopy;vise.native.call=oldNative;source=nil
 -- Stalled patrol routes are replaced before their normal 16-second expiry.
 local stuck=patrolMember(squad)
 stuck.goal={x=115,y=200,z=30}
