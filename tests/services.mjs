@@ -824,10 +824,20 @@ playerDead=true;frame();playerDead=false;frame()
 funds=10000;ready=false
 select("Bodyguard");select("Pay by bank")
 local retired=ctxGuard
+local latePed=string.rep("l",16)
+retired.spawn_result={ped=latePed}
+assert(not retired.is_friendly(latePed),"unadopted candidate must pass active dispatch validation")
+retired.spawn_result=nil
 local left=8
 local released=0
 retired.cast={pending_count=function()return left>0 and 1 or 0 end,
-    tick=function()left-=1;if left==0 then retired.spawn_result={ped=string.rep("l",16)} end end,
+    tick=function()
+        left-=1
+        if left==0 then
+            retired.spawn_result={ped=latePed}
+            assert(retired.is_friendly(latePed),"retiring late NPC is friendly until release")
+        end
+    end,
     cleanup=function()released+=1 end}
 local beforeStop=stoppedOrders
 playerDead=true;frame()

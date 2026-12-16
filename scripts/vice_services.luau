@@ -216,7 +216,9 @@ local function drain_retired(dt, immediate)
 end
 
 local function owns_ped(ctx,ped)
-    if ctx.ped==ped or (ctx.spawn_result and ctx.spawn_result.ped==ped) then return true end
+    -- Active dispatch validates a new candidate via is_friendly before
+    -- adopting it. A spawn_result is not yet a confirmed service member.
+    if ctx.ped==ped then return true end
     for _,member in ipairs(ctx.members or {}) do
         if member.ped==ped then return true end
     end
@@ -227,7 +229,7 @@ local function is_friendly(ped)
         if owns_ped(ctx,ped) then return true end
     end
     for _,ctx in ipairs(retiring) do
-        if owns_ped(ctx,ped) then return true end
+        if owns_ped(ctx,ped) or (ctx.spawn_result and ctx.spawn_result.ped==ped) then return true end
     end
     return false
 end
