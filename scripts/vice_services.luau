@@ -481,8 +481,13 @@ vise.on_tick(function(dt)
                 finish(ctx,ctx.service.label .. " dismissed")
             end
         end
+        -- Protection shares only copied observations during this tick.
+        local protectionFrame={}
         for _,service in ipairs(services) do
-            advance(orders[service.id],dt)
+            local current=orders[service.id]
+            if current then current.protection_frame=protectionFrame end
+            advance(current,dt)
+            if current then current.protection_frame=nil end
             local ctx = orders[service.id]
             local show = if service.id=="medical" then CONFIG.show_medical_blips
                 elseif service.id=="chauffeur" then CONFIG.show_chauffeur_blip else CONFIG.show_guard_blips
