@@ -82,7 +82,7 @@ Each order randomly starts from a curated roster of eight private-security and s
 - **Wait here** records the guard's current post (or the position where the guard can safely leave a vehicle). The guard defends locally and returns to the post after combat; leaving the area does not automatically end a held order. **Follow me** clears the post and resumes escort.
 - Armed bodyguard orders wait for confirmed weapon ownership before activation and bank debit. Failed equipment or alliance checks terminate the order without initiating a charge. An already boarded guard can activate even if the customer's vehicle starts moving.
 - NPC spawn points are checked against nearby pedestrians, outdoor/interior status and navigable coordinates. Backup probes multiple rings and alternate spawn positions, and retries occupied positions before failing.
-- Backup clears changed or out-of-zone combat assignments, returns members from interiors, and withdraws critically injured members toward their posts. It does not follow the customer outside its zone. No automatic healing, replacement or invulnerability to enemy damage.
+- Backup clears changed or out-of-zone combat assignments, returns members from interiors, and withdraws critically injured members toward their posts. Blocked patrol legs are replaced after six seconds without at least one metre of movement. Backup's default model roster excludes tactical law models; confirmed police NPCs are rejected before activation in both services. It does not follow the customer outside its zone. No automatic healing, replacement or invulnerability to enemy damage.
 - New dispatches are serialized to reduce native create-queue contention; active services still run concurrently. Faction settings are read back; repeated alignment failures stop the affected service. Law behavior is set once per member; restoration of all engine-side flags is not verified.
 
 ## Backup - area security
@@ -110,7 +110,7 @@ The home tile launches the app. Following [vise-trailer](https://github.com/bage
 
 - Dispatch, approach, park, exit, walk to customer, follow, catch up, protect, retreat, wait and passenger states.
 - Periodic local threat detection prioritizes confirmed attackers, not arbitrary nearby NPCs.
-- Attempts to board a stationary customer vehicle when a passenger seat is free.
+- Attempts to board a stationary customer vehicle when a passenger seat is free. A boarding task gets six seconds before retrying an alternate seat; occupied seats, a changed vehicle, combat or departure cancel the attempt. No forced passenger entry.
 - Follow me / Wait here controls, dismissal, service expiration and cleanup.
 - Low-health retreat from confirmed threats.
 - No invincibility, forced player vehicle entry, or global hostility changes.

@@ -12,9 +12,6 @@ local MODELS = {
     "s_m_x_aa_lplsecurity_00",
     "s_m_x_aa_sprunksecurity_00",
     "s_m_x_cellerica_security_01",
-    "s_m_x_ca_tacticallight_00",
-    "s_m_x_vb_tacticallight_00",
-    "s_m_x_kc_tacticallight_00",
 }
 local function call(name,sig,...)
     return pcall(vise.native.call,name,sig,...)
@@ -174,6 +171,9 @@ local function setup_member(ctx,result)
     for _,member in ipairs(ctx.members) do
         if member.ped==ped then return false end
     end
+    -- Some police/tactical models keep native law behavior despite faction
+    -- overrides. Reject confirmed law peds before charging the customer.
+    if read("PED::_IS_PED_A_COP","h->b",ped)==true then return false end
     local link={owner=ctx.owner,ped=ped}
     ctx.alliances[ped]=link
     if not Protection.align(link) then return false end
@@ -251,6 +251,21 @@ local function patrol(ctx,m,p,dt)
         return "return"
     end
     m.goal_age=(m.goal_age or 0)+dt
+    -- A valid navmesh endpoint is not proof of a traversable route.
+    -- Abandon a blocked patrol leg early instead of restarting it forever.
+    if m.goal and p and distance(m.goal,p)>=3 then
+        if not m.progress_pos or distance(p,m.progress_pos)>=1.0 then
+            m.progress_pos=p; m.stuck_time=0
+        else
+            m.stuck_time=(m.stuck_time or 0)+dt
+        end
+        if m.stuck_time>=6 then
+            stop_task(m)
+            m.goal=nil; m.goal_age=0; m.stuck_time=0; m.progress_pos=nil
+        end
+    else
+        m.stuck_time=0; m.progress_pos=nil
+    end
     if not m.goal or distance(m.goal,p)<3 or m.goal_age>=16 then
         if m.goal and distance(m.goal,p)<3 and m.patrol_wait<3 then
             m.patrol_wait=m.patrol_wait+dt
@@ -262,6 +277,7 @@ local function patrol(ctx,m,p,dt)
         m.goal=sector_goal(ctx,m)
         m.patrol_wait=0
         m.goal_age=0
+        m.stuck_time=0; m.progress_pos=p
         m.task=nil
     end
     set_task(m,"patrol",12,function() return walk(m.ped,m.goal,1.4) end)
@@ -396,6 +412,7 @@ function Backup.relocate(ctx)
     ctx.protection=nil
     for _,m in ipairs(ctx.members) do
         m.post=posts[m.index]; m.goal=nil; m.patrol_wait=0; m.goal_age=0; m.retryAt=nil
+        m.stuck_time=0; m.progress_pos=nil
         stop_task(m)
     end
     marker(ctx)
