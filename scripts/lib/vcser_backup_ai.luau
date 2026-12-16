@@ -291,11 +291,18 @@ function Backup.tick(ctx,dt)
                 link.failures=matched and 0 or (link.failures or 0)+1
                 if link.hostileRelation or link.failures>=2 then return "Patrol alliance lost" end
             end
+            local loyalty=link and Protection.watchdog(ctx,link,dt)
+            if loyalty=="lost" then return "Patrol alliance lost" end
+            m.loyalty_paused=loyalty=="paused"
+            if m.loyalty_paused then
+                m.target=nil; m.task=nil; m.command=99
+                continue
+            end
             m.command=m.command+dt
             local p=pos(m.ped)
             -- Enforce the fixed boundary every tick, not only on a threat scan.
             if m.target and (not inside(ctx,p,3) or Location.of(m.ped)~=0
-                or not alive(m.target) or not Protection.within(ctx,m.target)
+                or not alive(m.target) or Protection.friendly(ctx,m.target) or not Protection.within(ctx,m.target)
                 or (not customerInside and (not ctx.protection or not ctx.protection.foes[m.target]))) then
                 if not Protection.within(ctx,m.target) then Protection.forget(ctx,m.target) end
                 stop_task(m)
@@ -317,7 +324,7 @@ function Backup.tick(ctx,dt)
     -- respond to one target so the remainder keep covering their sectors.
     local ranked={}
     for _,m in ipairs(ctx.members) do
-        if alive(m.ped) then
+        if alive(m.ped) and not m.loyalty_paused then
             local p=pos(m.ped)
             local cost=math.huge
             for _,e in ipairs(enemies) do

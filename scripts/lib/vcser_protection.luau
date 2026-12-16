@@ -60,12 +60,21 @@ local function victim_allowed(ctx,v,p)
     end
     return true
 end
+-- The customer's story companions and other paid services are never targets,
+-- even when the game reports a hostile task or old damage from them.
+function Protection.friendly(ctx,h)
+    if not handle(h) then return false end
+    if h==ctx.owner or h==ctx.ped then return true end
+    if ctx.is_friendly and ctx.is_friendly(h) then return true end
+    for _,m in ipairs(ctx.members or {}) do if h==m.ped then return true end end
+    if handle(ctx.party) and read("PED::IS_PED_GROUP_MEMBER","h,h,b->b",h,ctx.party,false)==true then return true end
+    local side=read("PED::GET_PED_RELATIONSHIP_GROUP_HASH","h->u32",ctx.owner)
+    local other=read("PED::GET_PED_RELATIONSHIP_GROUP_HASH","h->u32",h)
+    return type(side)=="number" and side~=0 and type(other)=="number" and side%4294967296==other%4294967296
+end
 local function eligible(ctx,h)
-    if h==ctx.owner or h==ctx.ped or not live(h) then return false end
-    if ctx.is_friendly and ctx.is_friendly(h) then return false end
-    for _,m in ipairs(ctx.members or {}) do if h==m.ped then return false end end
+    if not live(h) or Protection.friendly(ctx,h) then return false end
     if read("PED::IS_PED_A_PLAYER","h->b",h)~=false then return false end
-    if handle(ctx.party) and read("PED::IS_PED_GROUP_MEMBER","h,h,b->b",h,ctx.party,false) then return false end
     return within(ctx,h)
 end
 
@@ -256,7 +265,8 @@ function Protection.align(ctx)
     ctx.original_group=ctx.original_group or current
     ctx.original_home=ctx.original_home or home
     -- VISE name for 0x0E8BD0B87E6522A1 (ViceHook _SET_PED_LAW_BEHAVIOUR).
-    if not ctx.lawConfigured then ctx.lawConfigured=call("LAW::_SET_MISSION_ENTITY_BEHAVIOUR","h,i32->",ped,0) end
+    -- Engine scripts may reset the law behavior after dispatch.
+    ctx.lawConfigured=call("LAW::_SET_MISSION_ENTITY_BEHAVIOUR","h,i32->",ped,0)
     local ally=vise.joaat("rel_player_ally")%4294967296
     local desired=ctx.usePlayerSide and side or ally
     if home~=desired then call("PED::SET_PED_RELATIONSHIP_GROUP_DEFAULT_HASH","h,u32->",ped,desired) end
@@ -280,13 +290,48 @@ function Protection.align(ctx)
         end
         ctx.shield=nil
     end
-    if ctx.shield~=side and call("ENTITY::SET_ENTITY_CAN_BE_DAMAGED_BY_RELATIONSHIP_GROUP","h,b,u32->",ped,false,side) then
+    if call("ENTITY::SET_ENTITY_CAN_BE_DAMAGED_BY_RELATIONSHIP_GROUP","h,b,u32->",ped,false,side) then
         ctx.shield=side
     end
     ctx.hostileRelation=type(relation)=="number" and relation>=4
     local matched=group(ped)==desired and group(ped,true)==desired
         and type(relation)=="number" and relation>=0 and relation<=2
     return matched,side,desired,relation
+end
+
+-- A faction readback alone cannot cancel a combat task installed by the
+-- engine. Check explicit combat with a friendly, not just aiming or stray hits.
+-- See Kerosene's in-game loyalty research; use VISE's named 1.0.2.1 natives.
+function Protection.watchdog(ctx,link,dt)
+    local w=link.loyalty or {now=0,nextCheck=0,nextReset=0,turns={}}
+    link.loyalty=w
+    w.now+=dt
+    if w.now<w.nextCheck then return w.blocked and "paused" or nil end
+    w.nextCheck=w.now+0.25
+    local ped=link.ped
+    local target=read("PED::GET_CURRENT_TARGET_FOR_PED","h->h",ped)
+    local hostile=read("PED::IS_PED_IN_COMBAT","h,h->b",ped,ctx.owner)==true
+    if not hostile and handle(target) and target~=ped and Protection.friendly(ctx,target) then
+        hostile=read("PED::IS_PED_IN_COMBAT","h,h->b",ped,target)==true
+    end
+    if not hostile then
+        w.blocked=false
+        return nil
+    end
+    w.blocked=true
+    if w.now>=w.nextReset then
+        w.nextReset=w.now+1
+        local recent={}
+        for _,t in ipairs(w.turns) do if w.now-t<=30 then table.insert(recent,t) end end
+        table.insert(recent,w.now)
+        w.turns=recent
+        NPC.clear_tasks(ped,false)
+        Protection.align(link)
+        if handle(target) and Protection.friendly(ctx,target) then Protection.forget(ctx,target) end
+        vise.log("Vice protection: friendly combat interrupted ("..#recent.."/3)")
+        if #recent>=3 then return "lost" end
+    end
+    return "paused"
 end
 
 function Protection.restore(ctx)
@@ -304,5 +349,5 @@ function Protection.restore(ctx)
         call("PED::SET_PED_RELATIONSHIP_GROUP_HASH","h,u32->",ctx.ped,ctx.original_group)
     end
 end
-vise.log("Vice protection v6 loaded")
+vise.log("Vice protection v7 loaded")
 return Protection
